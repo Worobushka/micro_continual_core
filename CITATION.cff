@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: "If you use this software or formal Lean 4 proofs, please cite them using this metadata."
+title: "MicroContinualCore: Unified Axiom-Zero Continual Learning, O(d) Parity Rotors & Deterministic Q8.24 Architecture"
+version: "0.5.1"
+doi: "10.5281/zenodo.24424982"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.24424982"
+    description: "Zenodo concept DOI for all versions of MicroContinualCore"
+  - type: doi
+    value: "10.5281/zenodo.24424983"
+    description: "Zenodo archive for MicroContinualCore v0.3.0 (SUPERSEDED/RETRACTED due to methodologically flawed benchmark shortcuts; see v0.4.0+)"
+date-released: 2026-11-28
+license: PolyForm-Noncommercial-1.0.0
+authors:
+  - family-names: "İşmuhanov"
+    given-names: "Adrian Aleksandrovich"
+    email: "mrwerdin@gmail.com"
+    orcid: "https://orcid.org/0009-0002-4761-1952"
+  - family-names: "Sidorenko"
+    given-names: "Sofia"
+    alias: "serjliasereev-KasaneTeto"
+    orcid: "https://orcid.org/0009-0006-5368-062X"
+    website: "https://github.com/serjliasereev-KasaneTeto"
+repository-code: "https://github.com/Worobushka/micro_continual_core"
+keywords:
+  - continual-learning
+  - pomdp
+  - rtrl
+  - cayley-transform
+  - so3-rotors
+  - lean4
+  - zero-axioms
+  - neuromorphic-computing
