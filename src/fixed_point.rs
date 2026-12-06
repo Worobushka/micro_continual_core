@@ -104,8 +104,15 @@ pub fn q24_div(num: Q8_24, den: Q8_24) -> Q8_24 {
 #[axiom_zero]
 #[inline]
 pub fn q24_clamp(x: Q8_24, max_abs: Q8_24) -> Q8_24 {
-    let lim = max_abs.0.abs();
-    Q8_24(x.0.clamp(-lim, lim))
+    let lim = max_abs.0.saturating_abs();
+    let lo = lim.saturating_neg();
+    if x.0 < lo {
+        Q8_24(lo)
+    } else if x.0 > lim {
+        Q8_24(lim)
+    } else {
+        x
+    }
 }
 
 #[axiom_zero]
@@ -687,8 +694,9 @@ impl FixedCayleyCore {
                 sum_other = sum_other.saturating_add(ec.0 as i64);
             }
             let max_g = 4i64 * Q24_ONE_I64;
-            if sum_other.abs() > max_g {
-                let scale_q24 = total_div_i64(max_g << 24, sum_other.abs(), Q24_ONE_I64);
+            let abs_sum = sum_other.saturating_abs();
+            if abs_sum > max_g {
+                let scale_q24 = total_div_i64(max_g << 24, abs_sum, Q24_ONE_I64);
                 let mut rescaled_sum: i64 = 0;
                 for c in 0..self.num_actions {
                     if c == win { continue; }

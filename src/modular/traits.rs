@@ -8,7 +8,7 @@
 //! - `CustomLoss`: zero-alloc rational custom loss contract (`MseLoss`, `HuberLoss`, `AsymmetricScoreLoss`,
 //!   `RationalBceLoss`, plus arbitrary user implementations).
 
-use axiom_zero::{axiom_zero, sanitize_f32, total_div_f32, total_get_copy, total_set};
+use axiom_zero::{axiom_zero, sanitize_f32, total_clamp_f32, total_div_f32, total_get_copy, total_set};
 
 use crate::algebra::rational_sat_and_deriv;
 
@@ -196,7 +196,7 @@ impl CustomLoss for MseLoss {
         for k in 0..k_len {
             let p = sanitize_f32(total_get_copy(pred, k, 0.0)).clamp(-64.0, 64.0);
             let y = sanitize_f32(total_get_copy(target, k, 0.0)).clamp(-64.0, 64.0);
-            let r = sanitize_f32(p - y).clamp(-clip, clip);
+            let r = total_clamp_f32(p - y, -clip, clip);
             let _ = total_set(d_loss_d_pred, k, sanitize_f32(r * inv_k));
             sum_sq = sanitize_f32(sum_sq + r * r);
         }
@@ -295,7 +295,7 @@ impl CustomLoss for AsymmetricScoreLoss {
                 let g = w_e * r;
                 (l, g)
             };
-            let _ = total_set(d_loss_d_pred, k, sanitize_f32(gk).clamp(-clip, clip) * inv_k);
+            let _ = total_set(d_loss_d_pred, k, total_clamp_f32(gk, -clip, clip) * inv_k);
             total_loss = sanitize_f32(total_loss + lk);
         }
         sanitize_f32(total_loss * inv_k)

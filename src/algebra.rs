@@ -11,8 +11,8 @@
 //!   * `rmsprop_step` / `rmsprop_momentum_step` / `nlms_step` / `scrub_slice_seu`.
 
 use axiom_zero::{
-    axiom_zero, sanitize_bounded_f32, sanitize_f32, total_div_f32, total_div_unit_shifted_f32,
-    total_get_copy, total_set,
+    axiom_zero, sanitize_bounded_f32, sanitize_f32, total_clamp_f32, total_div_f32,
+    total_div_unit_shifted_f32, total_get_copy, total_set,
 };
 
 use crate::math::{inv_sqrt_newton_2step_f32, inv_sqrt_newton_f32, rand_signed_f32};
@@ -439,7 +439,7 @@ pub fn rmsprop_step(param: &mut f32, v_acc: &mut f32, grad: f32, lr: f32, wd: f3
     let inv_sd = inv_sqrt_select(nv + 0.04, exact);
     let step = sanitize_f32(g * inv_sd).clamp(-3.0, 3.0);
     let decayed = if wd > 0.0 { *param * (1.0 - wd) } else { *param };
-    *param = sanitize_f32(decayed + lr * step).clamp(-lim, lim);
+    *param = total_clamp_f32(decayed + lr * step, -lim, lim);
 }
 
 /// Демпфированный RMSProp + Momentum шаг без `.sqrt()`.
@@ -464,7 +464,7 @@ pub fn rmsprop_momentum_step(
     let _ = total_set(v_arr, idx, nv);
     let st = sanitize_f32(nm * inv_sqrt_newton_f32(nv + 1e-4)).clamp(-2.5, 2.5);
     let ow = total_get_copy(w_arr, idx, 0.0);
-    let _ = total_set(w_arr, idx, sanitize_f32(ow + lr * st).clamp(w_min, w_max));
+    let _ = total_set(w_arr, idx, total_clamp_f32(ow + lr * st, w_min, w_max));
 }
 
 /// Нормированный шаг NLMS.
@@ -473,7 +473,7 @@ pub fn rmsprop_momentum_step(
 pub fn nlms_step(param: &mut f32, grad: f32, eff_lr: f32, wd: f32, lim: f32) {
     let g = sanitize_f32(grad).clamp(-16.0, 16.0);
     let decayed = if wd > 0.0 { *param * (1.0 - wd) } else { *param };
-    *param = sanitize_f32(decayed + eff_lr * g).clamp(-lim, lim);
+    *param = total_clamp_f32(decayed + eff_lr * g, -lim, lim);
 }
 
 /// Рациональная алгебраическая сатурация `sigma_rat(z) = z / sqrt(1 + z^2)` и точная производная `(1 + z^2)^(-3/2)`
@@ -877,7 +877,7 @@ pub fn rational_lk_balance_step(
     let sc = sanitize_f32(*s).clamp(0.15, 3.0);
     let s2 = sanitize_f32(sc * sc);
     let inv_d = total_div_unit_shifted_f32(1.0, s2);
-    let w = sanitize_f32(1.25 * inv_d).clamp(w_min, w_max);
+    let w = total_clamp_f32(1.25 * inv_d, w_min, w_max);
     let l = sanitize_f32(loss_proxy).clamp(0.0, 16.0);
     // d/ds [ 1.25 * L / (1 + s^2) + 0.5 * lam_bar * s^2 ] = s * (lam_bar - 2.5 * L / (1 + s^2)^2)
     let grad_s = sanitize_f32(sc * (sanitize_f32(lam_bar) - 2.5 * l * inv_d * inv_d)).clamp(-4.0, 4.0);

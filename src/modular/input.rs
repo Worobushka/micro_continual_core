@@ -6,8 +6,8 @@
 //! projection for arbitrary input dimensionality (`raw_in_dim = 1..4096+`, 0 heap allocs on step).
 
 use axiom_zero::{
-    axiom_zero, sanitize_bounded_f32, sanitize_f32, total_div_f32, total_div_unit_shifted_f32,
-    total_get_copy, total_rem_usize, total_set,
+    axiom_zero, sanitize_bounded_f32, sanitize_f32, total_clamp_f32, total_div_f32,
+    total_div_unit_shifted_f32, total_get_copy, total_rem_usize, total_set,
 };
 
 use crate::algebra::scrub_slice_seu;
@@ -33,6 +33,7 @@ pub struct InputMeta {
     pub sketch_seed: u64,
     pub inv_sketch_norm: f32,
     pub delta_scale: f32,
+    pub seu_faults: u64,
 }
 
 #[axiom_zero]
@@ -55,6 +56,7 @@ impl InputMeta {
             sketch_seed: splitmix64(seed ^ 0x4A_9900_0000_0001),
             inv_sketch_norm,
             delta_scale: sanitize_f32(cfg.delta_scale).clamp(0.1, 12.0),
+            seu_faults: 0,
         }
     }
 
@@ -160,11 +162,15 @@ impl<'a> InputViewMut<'a> {
         let inv_n_next = total_div_f32(1.0, next_cnt as f32, 1.0);
 
         for i in 0..cd {
-            let x = if use_sketch {
-                sanitize_bounded_f32(total_get_copy(self.sketch_buf, i, 0.0), 1e12)
+            let raw_val = if use_sketch {
+                total_get_copy(self.sketch_buf, i, 0.0)
             } else {
-                sanitize_bounded_f32(total_get_copy(raw_x, i, 0.0), 1e12)
+                total_get_copy(raw_x, i, 0.0)
             };
+            if !raw_val.is_finite() || raw_val.abs() > 1e12 {
+                meta.seu_faults = meta.seu_faults.saturating_add(1);
+            }
+            let x = sanitize_bounded_f32(raw_val, 1e12);
             let mu = total_get_copy(self.mean, i, 0.0);
             let m2i = total_get_copy(self.m2, i, 0.0);
             let var = if meta.count >= 2 {
@@ -173,7 +179,7 @@ impl<'a> InputViewMut<'a> {
                 0.0
             };
             let (inv_sd, xn_lim) = compute_channel_inv_sd(cfg.enable_smooth_var_norm, meta.count, var);
-            let xn = sanitize_bounded_f32((x - mu) * inv_sd, xn_lim);
+            let xn = total_clamp_f32((x - mu) * inv_sd, -xn_lim, xn_lim);
             let _ = total_set(self.out_feat, i, xn);
 
             if cfg.use_delta_channel {
@@ -261,7 +267,7 @@ impl<'a> InputViewRef<'a> {
                 0.0
             };
             let (inv_sd, xn_lim) = compute_channel_inv_sd(cfg.enable_smooth_var_norm, meta.count, var);
-            let xn = sanitize_bounded_f32((x - mu) * inv_sd, xn_lim);
+            let xn = total_clamp_f32((x - mu) * inv_sd, -xn_lim, xn_lim);
             let _ = total_set(ro_eff_x, i, xn);
 
             if cfg.use_delta_channel {

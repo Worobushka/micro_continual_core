@@ -401,6 +401,23 @@ pub fn total_div_unit_shifted_f64(num: f64, norm_sq: f64) -> f64 {
     }
 }
 
+/// Total IEEE-754 `f32` clamp that never panics even if `x` is `NaN`/`±Inf` or `lo > hi`.
+#[axiom_zero]
+#[inline]
+pub fn total_clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    let l0 = sanitize_f32(lo);
+    let h0 = sanitize_f32(hi);
+    let (l, h) = if l0 <= h0 { (l0, h0) } else { (h0, l0) };
+    let xf = sanitize_f32(x);
+    if xf < l {
+        l
+    } else if xf > h {
+        h
+    } else {
+        xf
+    }
+}
+
 /// Sanitizes an `f32` value by projecting `NaN` and `±Inf` onto `0.0`.
 #[axiom_zero]
 #[inline]

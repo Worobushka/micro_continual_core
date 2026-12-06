@@ -2545,7 +2545,7 @@ impl<A: FloatArena, B: BankMetaStore> FaultInjectable for CayleyEngine<A, B> {
 
     #[inline]
     fn total_seu_faults(&self) -> u64 {
-        self.seu_faults_scrubbed
+        self.seu_faults_scrubbed.saturating_add(self.input_meta.seu_faults)
     }
 }
 
@@ -2597,7 +2597,7 @@ impl<A: FloatArena, B: BankMetaStore> XRayTelemetry for CayleyEngine<A, B> {
             num_banks: self.regime.num_banks(),
             bank_switches: self.regime.bank_switches,
             total_episodes: self.regime.total_episodes,
-            seu_faults_total: self.seu_faults_scrubbed,
+            seu_faults_total: self.seu_faults_scrubbed.saturating_add(self.input_meta.seu_faults),
             effective_dim: eff_dim,
             participation_ratio: r_pr,
             band_energies,

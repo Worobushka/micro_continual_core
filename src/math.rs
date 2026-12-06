@@ -11,8 +11,8 @@
 use std::collections::HashMap;
 
 use axiom_zero::{
-    axiom_zero, sanitize_bounded_f32, sanitize_f32, total_div_f32, total_div_unit_shifted_f32,
-    total_div_usize, total_get_copy, total_rem_usize, total_set,
+    axiom_zero, sanitize_bounded_f32, sanitize_f32, total_clamp_f32, total_div_f32,
+    total_div_unit_shifted_f32, total_div_usize, total_get_copy, total_rem_usize, total_set,
 };
 
 #[cfg(all(target_arch = "x86_64", not(feature = "strict_deterministic")))]
@@ -237,7 +237,7 @@ pub fn sanitize_and_normalize_unit(v: &mut [f32], max_amp: f32) {
     let cap = if max_amp.is_finite() && max_amp > 1.0 { max_amp } else { 8.0 };
     let mut nsq = 0.0_f32;
     for cell in v.iter_mut() {
-        let s = sanitize_f32(*cell).clamp(-cap, cap);
+        let s = total_clamp_f32(*cell, -cap, cap);
         *cell = s;
         nsq += s * s;
     }
