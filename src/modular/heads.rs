@@ -1230,6 +1230,8 @@ pub fn head_blend_accumulate_other_bank(
     fdim: usize,
     blend_dim: usize,
     exact: bool,
+    allow_actor: bool,
+    allow_reg: bool,
     other: &BankWeightsRef<'_>,
     u_actor: f32,
     u_reg: f32,
@@ -1244,7 +1246,7 @@ pub fn head_blend_accumulate_other_bank(
     let bdim = blend_dim.min(fdim).min(feat_gated.len());
     let fg_sub = feat_gated.get(..bdim).unwrap_or(&[]);
 
-    if hcfg.kind.has_classifier() && na > 0 && !other.actor_w.is_empty() {
+    if allow_actor && hcfg.kind.has_classifier() && na > 0 && !other.actor_w.is_empty() {
         let (alpha_a, _) = blend_alpha_and_deriv(u_actor, exact);
         for c in 0..na {
             let off = c.saturating_mul(fdim);
@@ -1261,7 +1263,7 @@ pub fn head_blend_accumulate_other_bank(
         }
     }
 
-    if hcfg.kind.has_reg() && k_reg > 0 && !other.reg_w.is_empty() {
+    if allow_reg && hcfg.kind.has_reg() && k_reg > 0 && !other.reg_w.is_empty() {
         let (alpha_r, _) = blend_alpha_and_deriv(u_reg, exact);
         for k in 0..k_reg {
             let off = k.saturating_mul(fdim);
@@ -1288,6 +1290,8 @@ pub fn head_blend_backward_other_bank(
     fdim: usize,
     blend_dim: usize,
     exact: bool,
+    allow_actor: bool,
+    allow_reg: bool,
     other: &BankWeightsRef<'_>,
     u_actor: f32,
     u_reg: f32,
@@ -1303,7 +1307,7 @@ pub fn head_blend_backward_other_bank(
     let mut g_ua = 0.0_f32;
     let mut g_ur = 0.0_f32;
 
-    if hcfg.kind.has_classifier() && na > 0 && !logit_errs.is_empty() && !other.actor_w.is_empty() {
+    if allow_actor && hcfg.kind.has_classifier() && na > 0 && !logit_errs.is_empty() && !other.actor_w.is_empty() {
         let (alpha_a, d_alpha_a) = blend_alpha_and_deriv(u_actor, exact);
         let mut dot_l = 0.0_f32;
         for c in 0..na {
@@ -1321,7 +1325,7 @@ pub fn head_blend_backward_other_bank(
         g_ua = sanitize_f32(d_alpha_a * dot_l).clamp(-8.0, 8.0);
     }
 
-    if hcfg.kind.has_reg() && k_reg > 0 && !reg_errs.is_empty() && !other.reg_w.is_empty() {
+    if allow_reg && hcfg.kind.has_reg() && k_reg > 0 && !reg_errs.is_empty() && !other.reg_w.is_empty() {
         let (alpha_r, d_alpha_r) = blend_alpha_and_deriv(u_reg, exact);
         let mut dot_r = 0.0_f32;
         for k in 0..k_reg {
@@ -1342,13 +1346,40 @@ pub fn head_blend_backward_other_bank(
     (g_ua, g_ur)
 }
 
+/// Modality eligibility predicate for M2.1-B Cross-Bank Soft Blending (`M3.1` modal isolation).
+#[axiom_zero]
+#[inline]
+pub fn bank_blend_eligible(
+    meta: &crate::modular::regime::BankMeta,
+    domain: crate::modular::regime::FeedbackDomain,
+    is_actor: bool,
+) -> bool {
+    if meta.train_steps == 0 {
+        return false;
+    }
+    match domain {
+        crate::modular::regime::FeedbackDomain::Reinforcement => meta.rl_steps > 0,
+        crate::modular::regime::FeedbackDomain::Classification
+        | crate::modular::regime::FeedbackDomain::Regression
+        | crate::modular::regime::FeedbackDomain::Custom => {
+            if is_actor {
+                meta.cls_steps > 0
+            } else {
+                meta.reg_steps > 0
+            }
+        }
+    }
+}
+
 /// RMSProp update for active bank's Cross-Bank Soft Blending scalars (`blend_actor_u` / `blend_reg_u`).
-/// Uses exact `&[BankMeta]` lookup (works for arbitrary `max_banks > 64`, `M2` fix).
+/// Uses exact `&[BankMeta]` lookup (works for arbitrary `max_banks > 64`, `M2` fix) and modal isolation (`M3.1`).
 #[axiom_zero]
 #[allow(clippy::too_many_arguments)]
 pub fn update_bank_blending_rmsprop(
     active: usize,
     banks: &[crate::modular::regime::BankMeta],
+    domain: crate::modular::regime::FeedbackDomain,
+    is_actor: bool,
     u_slice: &mut [f32],
     v_slice: &mut [f32],
     g_slice: &[f32],
@@ -1359,7 +1390,10 @@ pub fn update_bank_blending_rmsprop(
 ) {
     let nb = u_slice.len().min(v_slice.len()).min(g_slice.len());
     for b in 0..nb {
-        let populated = banks.get(b).map(|m| m.train_steps > 0).unwrap_or(false);
+        let populated = banks
+            .get(b)
+            .map(|m| bank_blend_eligible(m, domain, is_actor))
+            .unwrap_or(false);
         if b == active || !populated {
             continue;
         }

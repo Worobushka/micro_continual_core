@@ -150,7 +150,8 @@ impl<'a> InputViewMut<'a> {
         let raw_d = cfg.sanitized_raw_in();
         let use_sketch = matches!(meta.kind, InputStageKind::CountSketch) && self.sketch_buf.len() >= cd;
         if use_sketch {
-            count_sketch_project(raw_x, raw_d, cd, meta.sketch_seed, meta.inv_sketch_norm, self.sketch_buf);
+            let sk_faults = count_sketch_project(raw_x, raw_d, cd, meta.sketch_seed, meta.inv_sketch_norm, self.sketch_buf);
+            meta.seu_faults = meta.seu_faults.saturating_add(sk_faults);
         }
 
         let inv_n_prev = if meta.count > 1 {
@@ -244,7 +245,7 @@ impl<'a> InputViewRef<'a> {
         let raw_d = cfg.sanitized_raw_in();
         let use_sketch = matches!(meta.kind, InputStageKind::CountSketch) && ro_sketch_buf.len() >= cd;
         if use_sketch {
-            count_sketch_project(raw_x, raw_d, cd, meta.sketch_seed, meta.inv_sketch_norm, ro_sketch_buf);
+            let _ = count_sketch_project(raw_x, raw_d, cd, meta.sketch_seed, meta.inv_sketch_norm, ro_sketch_buf);
         }
 
         let inv_n_prev = if meta.count > 1 {
@@ -310,17 +311,22 @@ pub fn count_sketch_project(
     sketch_seed: u64,
     inv_norm: f32,
     out_buf: &mut [f32],
-) {
+) -> u64 {
     let pd = proj_dim.min(out_buf.len());
     if pd == 0 {
-        return;
+        return 0;
     }
     if let Some(sub) = out_buf.get_mut(..pd) {
         sub.fill(0.0);
     }
+    let mut faults = 0u64;
     let n_in = raw_dim.min(raw_x.len());
     for i in 0..n_in {
-        let v = sanitize_bounded_f32(total_get_copy(raw_x, i, 0.0), 1e12);
+        let raw_v = total_get_copy(raw_x, i, 0.0);
+        if !raw_v.is_finite() || raw_v.abs() > 1e12 {
+            faults = faults.saturating_add(1);
+        }
+        let v = sanitize_bounded_f32(raw_v, 1e12);
         if v == 0.0 {
             continue;
         }
@@ -338,4 +344,5 @@ pub fn count_sketch_project(
             let _ = total_set(out_buf, b2, sanitize_bounded_f32(cur2 + s2 * v, 1e12));
         }
     }
+    faults
 }

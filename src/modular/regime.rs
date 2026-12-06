@@ -163,6 +163,9 @@ pub struct BankMeta {
     pub cooldown_until: usize,
     pub last_used_ep: usize,
     pub train_steps: u64,
+    pub cls_steps: u64,
+    pub reg_steps: u64,
+    pub rl_steps: u64,
 }
 
 #[axiom_zero]
@@ -178,6 +181,18 @@ impl BankMeta {
             cooldown_until: 0,
             last_used_ep: 0,
             train_steps: 0,
+            cls_steps: 0,
+            reg_steps: 0,
+            rl_steps: 0,
+        }
+    }
+
+    #[inline]
+    pub fn has_domain(&self, domain: FeedbackDomain) -> bool {
+        match domain {
+            FeedbackDomain::Classification => self.cls_steps > 0,
+            FeedbackDomain::Regression | FeedbackDomain::Custom => self.reg_steps > 0,
+            FeedbackDomain::Reinforcement => self.rl_steps > 0,
         }
     }
 
@@ -191,6 +206,9 @@ impl BankMeta {
         self.cooldown_until = current_ep.saturating_add(20);
         self.last_used_ep = current_ep;
         self.train_steps = 0;
+        self.cls_steps = 0;
+        self.reg_steps = 0;
+        self.rl_steps = 0;
     }
 
     pub fn scrub_seu(&mut self) -> u64 {
@@ -324,6 +342,7 @@ pub struct RegimeController<B: BankMetaStore> {
     pub probe_score_cnt: usize,
     pub probe_origin_slot: usize,
     pub last_surp: f32,
+    pub last_domain: FeedbackDomain,
 }
 
 #[axiom_zero]
@@ -339,6 +358,7 @@ impl<B: BankMetaStore> RegimeController<B> {
             probe_score_cnt: 0,
             probe_origin_slot: 0,
             last_surp: 1.0,
+            last_domain: FeedbackDomain::Classification,
         }
     }
 
@@ -369,12 +389,36 @@ impl<B: BankMetaStore> RegimeController<B> {
         self.banks.as_mut_slice().get_mut(idx)
     }
 
+    /// Updates the current active task modality without incrementing bank training steps.
+    #[inline]
+    pub fn set_active_domain(&mut self, domain: FeedbackDomain) {
+        self.last_domain = domain;
+    }
+
+    /// Marks one domain-specific online training update on the active bank (`M3.1` Thalamus isolation).
+    #[inline]
+    pub fn record_domain_train_step(&mut self, domain: FeedbackDomain) {
+        self.last_domain = domain;
+        if let Some(m) = self.active_meta_mut() {
+            m.train_steps = m.train_steps.saturating_add(1);
+            match domain {
+                FeedbackDomain::Classification => {
+                    m.cls_steps = m.cls_steps.saturating_add(1);
+                }
+                FeedbackDomain::Regression | FeedbackDomain::Custom => {
+                    m.reg_steps = m.reg_steps.saturating_add(1);
+                }
+                FeedbackDomain::Reinforcement => {
+                    m.rl_steps = m.rl_steps.saturating_add(1);
+                }
+            }
+        }
+    }
+
     /// Marks one online training update on the active bank (used by M2.1-B Cross-Bank Blending).
     #[inline]
     pub fn record_active_train_step(&mut self) {
-        if let Some(m) = self.active_meta_mut() {
-            m.train_steps = m.train_steps.saturating_add(1);
-        }
+        self.record_domain_train_step(self.last_domain);
     }
 
     /// Returns true iff bank `b` has performed at least one online training update (works for ANY `max_banks > 64`, `M2` fix).
@@ -488,7 +532,12 @@ impl<B: BankMetaStore> RegimeController<B> {
         surp
     }
 
-    fn select_next_or_probe_slot(&mut self, cfg: &RegimeConfig, avoid_slot: usize) -> (usize, bool) {
+    fn select_next_or_probe_slot(
+        &mut self,
+        cfg: &RegimeConfig,
+        avoid_slot: usize,
+        domain: FeedbackDomain,
+    ) -> (usize, bool) {
         let nb = self.num_banks();
         if nb <= 1 {
             return (self.active_idx(), false);
@@ -496,11 +545,11 @@ impl<B: BankMetaStore> RegimeController<B> {
         let ep = self.total_episodes;
         let probe_len = cfg.probe_episodes.max(1);
 
-        // 1. Try mature candidate bank via frozen probe
+        // 1. Try mature candidate bank of the SAME task modality via frozen probe (M3.1 Thalamus fix)
         for bi in 0..nb {
             if bi != avoid_slot {
                 if let Some(s) = self.banks.as_mut_slice().get_mut(bi) {
-                    if s.age_eps > 0 && ep >= s.cooldown_until {
+                    if s.age_eps > 0 && s.has_domain(domain) && ep >= s.cooldown_until {
                         s.ph.reset_cusum();
                         self.active_bank = bi;
                         self.probe_eps_left = probe_len;
@@ -548,8 +597,20 @@ impl<B: BankMetaStore> RegimeController<B> {
         (lru_bi, true)
     }
 
-    /// Observes end-of-episode quality score `score_01 in [0, 1]`, runs Bartlett PH + Probe-Before-Allocate.
+    /// Observes end-of-episode quality score `score_01 in [0, 1]`, runs Bartlett PH + domain-isolated Probe-Before-Allocate.
+    #[inline]
     pub fn end_episode_score(&mut self, cfg: &RegimeConfig, score_01: f32, train: bool) -> BankSwitchOutcome {
+        self.end_episode_score_domain(cfg, score_01, self.last_domain, train)
+    }
+
+    /// Domain-explicit variant of `end_episode_score` (never probes banks from foreign modalities).
+    pub fn end_episode_score_domain(
+        &mut self,
+        cfg: &RegimeConfig,
+        score_01: f32,
+        domain: FeedbackDomain,
+        train: bool,
+    ) -> BankSwitchOutcome {
         self.total_episodes = self.total_episodes.saturating_add(1);
         let sc = sanitize_f32(score_01).clamp(0.0, 1.0);
         let use_bart = cfg.enable_bartlett_ph;
@@ -568,7 +629,8 @@ impl<B: BankMetaStore> RegimeController<B> {
             if self.probe_eps_left == 0 {
                 let mean_p = total_div_f32(self.probe_score_sum, self.probe_score_cnt.max(1) as f32, 0.0);
                 let accept = if let Some(s) = self.banks.as_mut_slice().get_mut(prev_bank) {
-                    let ok = mean_p >= 0.55 || (s.ret_ema >= 0.35 && mean_p >= 0.72 * s.ret_ema);
+                    let ok = s.has_domain(domain)
+                        && (mean_p >= 0.55 || (s.ret_ema >= 0.35 && mean_p >= 0.72 * s.ret_ema));
                     s.ph.reset_cusum();
                     s.cooldown_until = self.total_episodes.saturating_add(probe_cool);
                     if ok {
@@ -581,7 +643,7 @@ impl<B: BankMetaStore> RegimeController<B> {
                 };
                 if !accept {
                     let orig = self.probe_origin_slot;
-                    let (nb, ev) = self.select_next_or_probe_slot(cfg, orig);
+                    let (nb, ev) = self.select_next_or_probe_slot(cfg, orig, domain);
                     return BankSwitchOutcome {
                         drift_detected: false,
                         switched: nb != prev_bank,
@@ -619,7 +681,7 @@ impl<B: BankMetaStore> RegimeController<B> {
                 cur.cooldown_until = self.total_episodes.saturating_add(probe_cool);
             }
             self.probe_origin_slot = prev_bank;
-            let (nb, ev) = self.select_next_or_probe_slot(cfg, prev_bank);
+            let (nb, ev) = self.select_next_or_probe_slot(cfg, prev_bank, domain);
             return BankSwitchOutcome {
                 drift_detected: true,
                 switched: nb != prev_bank,
@@ -639,7 +701,18 @@ impl<B: BankMetaStore> RegimeController<B> {
     /// Parallel Read-Only Probe (`Par6`, `M6` fix): given read-only evaluation scores across all banks
     /// `scores[0..num_banks]`, immediately selects the highest-scoring mature bank if its score exceeds
     /// `min_accept` OR (`ret_ema >= 0.35 && score >= 0.72 * ret_ema`).
+    #[inline]
     pub fn apply_parallel_probe_scores(&mut self, scores: &[f32], min_accept: f32) -> BankSwitchOutcome {
+        self.apply_parallel_probe_scores_domain(scores, min_accept, Option::default())
+    }
+
+    /// Domain-filtered variant of `apply_parallel_probe_scores` (`M3.1` Thalamus isolation).
+    pub fn apply_parallel_probe_scores_domain(
+        &mut self,
+        scores: &[f32],
+        min_accept: f32,
+        domain: Option<FeedbackDomain>,
+    ) -> BankSwitchOutcome {
         let nb = self.num_banks().min(scores.len());
         let prev = self.active_idx();
         let mut best_bi = prev;
@@ -650,6 +723,11 @@ impl<B: BankMetaStore> RegimeController<B> {
             if let Some(meta) = self.banks.as_slice().get(bi) {
                 if meta.age_eps == 0 {
                     continue;
+                }
+                if let Some(dom) = domain {
+                    if !meta.has_domain(dom) {
+                        continue;
+                    }
                 }
                 let sc = sanitize_f32(scores.get(bi).copied().unwrap_or(0.0)).clamp(0.0, 1.0);
                 let ok = sc >= min_accept || (meta.ret_ema >= 0.35 && sc >= 0.72 * meta.ret_ema);

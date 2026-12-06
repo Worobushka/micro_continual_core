@@ -3554,4 +3554,91 @@ mod tests {
         let _ = eng.step_forward(&[f32::NAN, 0.0], false, true);
         assert!(eng.total_seu_faults() >= 1, "Raw NaN input must increment SEU telemetry!");
     }
+
+    #[test]
+    fn test_m31_thalamus_modality_isolation_and_cortical_columns_profile() {
+        use crate::modular::regime::BankMetaStore;
+        // 1. Domain-isolated RegimeController probe: Regression drift NEVER probes a Classification-only bank!
+        let mut cfg = EngineConfig::cortical_columns(4, 4, 6, 9101);
+        cfg.regime.ph_warmup = 6;
+        cfg.regime.probe_episodes = 2;
+        let mut eng = DynamicEngine::new(cfg);
+        let (consumed, expected, ok) = eng.verify_arena_layout();
+        assert!(ok && consumed == expected, "CorticalColumns arena mismatch");
+        assert!(!eng.cfg.backbone.shared_backbone && eng.cfg.head.enable_bank_blending);
+
+        let x = [0.6_f32, -0.4, 0.2, 0.7];
+        // Populate Bank 0 with Classification steps only, Bank 1 with Classification steps only
+        for b in 0..2usize {
+            eng.set_active_bank(b);
+            eng.start_episode();
+            for t in 0..4usize {
+                let _ = eng.step_supervised_class(&x, t % 4, true, true, false);
+            }
+            let _ = eng.end_episode_score(0.95, true);
+            if let Some(m) = eng.regime.banks.as_mut_slice().get_mut(b) {
+                m.age_eps = 10;
+                m.cooldown_until = 0;
+            }
+        }
+        assert!(eng.regime.banks.as_slice()[0].cls_steps > 0);
+        assert_eq!(eng.regime.banks.as_slice()[0].reg_steps, 0);
+        assert_eq!(eng.regime.banks.as_slice()[0].rl_steps, 0);
+
+        // Switch to Bank 2, switch modality to Regression, trigger PH drift -> MUST NOT probe Bank 0/1 (cls-only)!
+        eng.set_active_bank(2);
+        eng.start_episode();
+        let _ = eng.step_supervised_reg(&x, 0.5, true, true, false);
+        eng.regime.total_episodes = 50;
+        if let Some(m2) = eng.regime.banks.as_mut_slice().get_mut(2) {
+            m2.age_eps = 20;
+            m2.cooldown_until = 0;
+            m2.ph.episodes_seen = 20;
+            m2.ph.mu_bank = 0.90;
+            m2.ph.cusum = m2.ph.threshold;
+        }
+        let drifted = eng.end_episode_score(0.05, true);
+        assert!(drifted, "Expected drift trigger on Bank 2");
+        assert_eq!(
+            eng.regime.active_bank, 3,
+            "M3.1 violation: Regression drift probed a Classification bank instead of allocating fresh Bank 3!"
+        );
+        assert_eq!(eng.regime.probe_eps_left, 0);
+
+        // 2. Modal isolation of Cross-Bank Blending:
+        // Bank 0 has huge actor_w from Classification (`cls_steps > 0`, `rl_steps == 0`).
+        // When Bank 4 runs RL (`decide_rl`), Bank 0 MUST NOT bleed into Bank 4's logits even with huge blend_actor_u!
+        {
+            let mut cur = modular::ArenaCursorMut::new(eng.arena.as_mut_slice());
+            let ein = cfg.input.eff_in_dim();
+            let _ = modular::input::InputViewMut::carve(&mut cur, &cfg.input);
+            let _ = modular::backbone::Band0WeightsMut::carve(&mut cur, &cfg.backbone, ein);
+            for _ in 0..cfg.backbone_copies() {
+                let _ = modular::backbone::BackboneParamsMut::carve(&mut cur, &cfg.backbone, ein);
+            }
+            let b0 = modular::heads::BankWeightsMut::carve(&mut cur, &cfg, 0);
+            b0.actor_b.fill(40.0);
+            for _ in 1..4usize {
+                let _ = modular::heads::BankWeightsMut::carve(&mut cur, &cfg, 1);
+            }
+            let b4 = modular::heads::BankWeightsMut::carve(&mut cur, &cfg, 4);
+            b4.blend_actor_u[0] = 3.0;
+        }
+        eng.set_active_bank(4);
+        eng.start_episode();
+        let _ = eng.decide_rl(&x, true, false, false);
+        let max_rl_logit = eng.logits().iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+        assert!(
+            max_rl_logit < 5.0,
+            "M3.1 violation: Classification bank 0 bled into RL bank 4 logits (max={max_rl_logit})"
+        );
+
+        // 3. CountSketch SEU telemetry parity
+        let mut sk = DynamicEngine::new(EngineConfig::high_dim_sketch(4, 32, 8, 9102));
+        sk.start_episode();
+        let mut bad_x = [0.1_f32; 32];
+        bad_x[17] = f32::NAN;
+        let _ = sk.step_supervised_class(&bad_x, 0, true, true, false);
+        assert_eq!(sk.total_seu_faults(), 1, "CountSketch raw NaN input must increment SEU telemetry");
+    }
 }

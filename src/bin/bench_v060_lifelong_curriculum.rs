@@ -137,6 +137,10 @@ fn make_one_config_lifelong(seed: u64) -> EngineConfig {
     cfg
 }
 
+fn make_cortical_columns_lifelong(seed: u64) -> EngineConfig {
+    EngineConfig::cortical_columns(NUM_CLASSES, RAW_IN, MAX_BANKS, seed)
+}
+
 // ============================================================================
 // Exact Group Algebra Helpers (Zero-Oracle)
 // ============================================================================
@@ -990,12 +994,15 @@ fn main() {
     println!("  5 seeds x 16 stages (~110k steps/chain) | ALL-ON vs OneConfig v0.5.1 vs Single-Bank vs Fresh-Scratch");
     println!("===========================================================================================================================");
 
-    let (all_on_runs, indep_runs, one_cfg_runs, single_runs, scratch_runs) = thread::scope(|scope| {
+    let (all_on_runs, indep_runs, cort_runs, one_cfg_runs, single_runs, scratch_runs) = thread::scope(|scope| {
         let h_all: Vec<_> = seeds.iter().map(|&sd| {
             scope.spawn(move || run_lifelong_chain(|s| make_all_on_cfg(s, true), sd, &arfi_k))
         }).collect();
         let h_ind: Vec<_> = seeds.iter().map(|&sd| {
             scope.spawn(move || run_lifelong_chain(make_all_on_indep_cfg, sd, &arfi_k))
+        }).collect();
+        let h_cort: Vec<_> = seeds.iter().map(|&sd| {
+            scope.spawn(move || run_lifelong_chain(make_cortical_columns_lifelong, sd, &arfi_k))
         }).collect();
         let h_one: Vec<_> = seeds.iter().map(|&sd| {
             scope.spawn(move || run_lifelong_chain(make_one_config_lifelong, sd, &arfi_k))
@@ -1010,6 +1017,7 @@ fn main() {
         (
             h_all.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>(),
             h_ind.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>(),
+            h_cort.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>(),
             h_one.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>(),
             h_sng.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>(),
             h_scr.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>(),
@@ -1079,6 +1087,7 @@ fn main() {
     let mut cls_peak_sum = 0.0_f64;
     let mut cls_ret_all = 0.0_f64;
     let mut cls_ret_ind = 0.0_f64;
+    let mut cls_ret_cort = 0.0_f64;
     let mut cls_ret_one = 0.0_f64;
     let mut cls_ret_sng = 0.0_f64;
     let mut cls_ub_all = 0.0_f64;
@@ -1088,6 +1097,7 @@ fn main() {
 
     let mut reg_ret_all = 0.0_f64;
     let mut reg_ret_ind = 0.0_f64;
+    let mut reg_ret_cort = 0.0_f64;
     let mut reg_ret_one = 0.0_f64;
     let mut reg_ret_sng = 0.0_f64;
     let mut reg_ub_all = 0.0_f64;
@@ -1099,6 +1109,7 @@ fn main() {
         let pk = mean(&all_on_runs.iter().map(|r| r.stage_metrics[s].score).collect::<Vec<_>>());
         let ra = mean(&all_on_runs.iter().map(|r| r.autoroute_retention[s]).collect::<Vec<_>>());
         let ri = mean(&indep_runs.iter().map(|r| r.autoroute_retention[s]).collect::<Vec<_>>());
+        let rc = mean(&cort_runs.iter().map(|r| r.autoroute_retention[s]).collect::<Vec<_>>());
         let ro = mean(&one_cfg_runs.iter().map(|r| r.autoroute_retention[s]).collect::<Vec<_>>());
         let rg = mean(&single_runs.iter().map(|r| r.autoroute_retention[s]).collect::<Vec<_>>());
         let ua = mean(&all_on_runs.iter().map(|r| r.oracle_ub_retention[s]).collect::<Vec<_>>());
@@ -1107,14 +1118,14 @@ fn main() {
 
         let is_reg = matches!(STAGES[s].kind, StageKind::Reg);
         if is_reg {
-            reg_ret_all += ra; reg_ret_ind += ri; reg_ret_one += ro; reg_ret_sng += rg;
+            reg_ret_all += ra; reg_ret_ind += ri; reg_ret_cort += rc; reg_ret_one += ro; reg_ret_sng += rg;
             reg_ub_all += ua; reg_ub_ind += ui; reg_ub_one += uo;
             reg_n += 1;
             println!("{:<4} {:<24} | {:>11.4} | {:>11.4} | {:>11.4} | {:>11.4} | {:>11.4} | {:>12.4}", STAGES[s].id, STAGES[s].name, pk, ra, ri, ro, rg, ua);
         } else if matches!(STAGES[s].kind, StageKind::RlCartPole) {
             println!("{:<4} {:<24} | {:>11.1} | {:>11.1} | {:>11.1} | {:>11.1} | {:>11.1} | {:>12.1}", STAGES[s].id, STAGES[s].name, pk, ra, ri, ro, rg, ua);
         } else {
-            cls_peak_sum += pk; cls_ret_all += ra; cls_ret_ind += ri; cls_ret_one += ro; cls_ret_sng += rg;
+            cls_peak_sum += pk; cls_ret_all += ra; cls_ret_ind += ri; cls_ret_cort += rc; cls_ret_one += ro; cls_ret_sng += rg;
             cls_ub_all += ua; cls_ub_ind += ui; cls_ub_one += uo;
             cls_n += 1;
             println!("{:<4} {:<24} | {:>10.2}% | {:>10.2}% | {:>10.2}% | {:>10.2}% | {:>10.2}% | {:>11.2}%", STAGES[s].id, STAGES[s].name, pk, ra, ri, ro, rg, ua);
@@ -1126,6 +1137,7 @@ fn main() {
     for (label, runs) in [
         ("v0.6.0 ALL-ON SharedBB (20B)", &all_on_runs),
         ("v0.6.0 ALL-ON IndepBB  (20B)", &indep_runs),
+        ("v0.6.0 CorticalCols    (20B)", &cort_runs),
         ("v0.6.0 OneConfig LL    (20B)", &one_cfg_runs),
         ("v0.6.0 ALL-ON 1-Bank    (1B)", &single_runs),
     ] {
@@ -1148,10 +1160,11 @@ fn main() {
         all_vs_one_wins, all_vs_sng_wins, fwd_wins
     );
     println!(
-        "  Zero-Oracle Auto-Route Cls+RL Retention (11 stages): Peak={:.2}% -> SharedBB={:.2}% | IndepBB={:.2}% | OneCfg={:.2}% | 1-Bank={:.2}%",
+        "  Zero-Oracle Auto-Route Cls+RL Retention (11 stages): Peak={:.2}% -> SharedBB={:.2}% | IndepBB={:.2}% | CortCols={:.2}% | OneCfg={:.2}% | 1-Bank={:.2}%",
         cls_peak_sum / cls_n as f64,
         cls_ret_all / cls_n as f64,
         cls_ret_ind / cls_n as f64,
+        cls_ret_cort / cls_n as f64,
         cls_ret_one / cls_n as f64,
         cls_ret_sng / cls_n as f64,
     );
@@ -1162,9 +1175,10 @@ fn main() {
         cls_ub_one / cls_n as f64,
     );
     println!(
-        "  Zero-Oracle Auto-Route Reg RMSE Ret (3 stages):      SharedBB={:.4} | IndepBB={:.4} | OneCfg={:.4} | 1-Bank={:.4} (Oracle UB: {:.4}/{:.4}/{:.4})",
+        "  Zero-Oracle Auto-Route Reg RMSE Ret (3 stages):      SharedBB={:.4} | IndepBB={:.4} | CortCols={:.4} | OneCfg={:.4} | 1-Bank={:.4} (Oracle UB: {:.4}/{:.4}/{:.4})",
         reg_ret_all / reg_n as f64,
         reg_ret_ind / reg_n as f64,
+        reg_ret_cort / reg_n as f64,
         reg_ret_one / reg_n as f64,
         reg_ret_sng / reg_n as f64,
         reg_ub_all / reg_n as f64,

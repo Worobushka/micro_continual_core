@@ -29,11 +29,11 @@ use crate::modular::config::{
     required_rollout_floats, EngineConfig, HeadKind, MODULAR_NUM_BANDS, MODULAR_PT_SCALES,
 };
 use crate::modular::heads::{
-    fill_p4_logprob_grads_masked, head_backward_to_feat, head_blend_accumulate_other_bank,
-    head_blend_backward_other_bank, head_forward_into, masked_argmax,
-    rational_probs_p4_masked_into, update_bank_blending_rmsprop, update_classifier_head,
-    update_multi_reg_head, update_proto_metric_head, BankWeightsMut, BankWeightsRef,
-    HeadOptScratchMut,
+    bank_blend_eligible, fill_p4_logprob_grads_masked, head_backward_to_feat,
+    head_blend_accumulate_other_bank, head_blend_backward_other_bank, head_forward_into,
+    masked_argmax, rational_probs_p4_masked_into, update_bank_blending_rmsprop,
+    update_classifier_head, update_multi_reg_head, update_proto_metric_head, BankWeightsMut,
+    BankWeightsRef, HeadOptScratchMut,
 };
 use crate::modular::input::{InputMeta, InputViewMut, InputViewRef};
 use crate::modular::regime::{
@@ -1740,8 +1740,26 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
                 sanitize_f32(total_get_copy(src.bank_active.actor_b, c, 0.0) + dot).clamp(-64.0, 64.0)
             };
             if bb_n > 0 && self.cfg.head.kind.has_classifier() && !src.bank_active.actor_w.is_empty() {
+                let bank_dom = self
+                    .regime
+                    .banks_slice()
+                    .get(active_clamped)
+                    .map(|m| {
+                        if m.rl_steps > m.cls_steps {
+                            FeedbackDomain::Reinforcement
+                        } else {
+                            FeedbackDomain::Classification
+                        }
+                    })
+                    .unwrap_or(FeedbackDomain::Classification);
                 for b in 0..bb_n {
-                    if b == active_clamped || !self.regime.is_bank_populated(b) {
+                    let allow = self
+                        .regime
+                        .banks_slice()
+                        .get(b)
+                        .map(|m| bank_blend_eligible(m, bank_dom, true))
+                        .unwrap_or(false);
+                    if b == active_clamped || !allow {
                         continue;
                     }
                     let u_a = total_get_copy(src.bank_active.blend_actor_u, b, 0.0);
@@ -1789,8 +1807,26 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
             }
             let mut y = sanitize_f32(total_get_copy(src.bank_active.reg_b, k, 0.0) + dot).clamp(-1e5, 1e5);
             if bb_n > 0 && self.cfg.head.kind.has_reg() {
+                let bank_dom = self
+                    .regime
+                    .banks_slice()
+                    .get(active_clamped)
+                    .map(|m| {
+                        if m.rl_steps > m.reg_steps {
+                            FeedbackDomain::Reinforcement
+                        } else {
+                            FeedbackDomain::Regression
+                        }
+                    })
+                    .unwrap_or(FeedbackDomain::Regression);
                 for b in 0..bb_n {
-                    if b == active_clamped || !self.regime.is_bank_populated(b) {
+                    let allow = self
+                        .regime
+                        .banks_slice()
+                        .get(b)
+                        .map(|m| bank_blend_eligible(m, bank_dom, false))
+                        .unwrap_or(false);
+                    if b == active_clamped || !allow {
                         continue;
                     }
                     let u_r = total_get_copy(src.bank_active.blend_reg_u, b, 0.0);
@@ -1892,7 +1928,10 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         let mut found = false;
         for bi in 0..nb {
             let (is_mature, ret_ema) = match self.regime.banks.as_slice().get(bi) {
-                Some(m) => (m.age_eps > 0, m.ret_ema),
+                Some(m) => {
+                    let cls_ok = m.cls_steps > 0 || (m.reg_steps == 0 && m.rl_steps == 0);
+                    (m.age_eps > 0 && cls_ok, m.ret_ema)
+                }
                 _ => (false, 0.0),
             };
             if !is_mature {
@@ -1939,11 +1978,13 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
             let _ = self.scrub_all_seu();
         }
         let active = self.regime.active_idx();
+        let dom = self.regime.last_domain;
         {
             let mut parts = carve_parts_mut(self.arena.as_mut_slice(), &self.cfg, active);
             forward_parts(
                 &self.cfg,
                 active,
+                dom,
                 self.regime.banks_slice(),
                 &mut self.input_meta,
                 &mut parts,
@@ -2000,8 +2041,9 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
     /// from `logit_errs` and `reg_errs` WITHOUT modifying weights (useful for FD verification & custom loops).
     pub fn compute_instant_rtrl_grads(&mut self, logit_errs: &[f32], reg_errs: &[f32]) {
         let active = self.regime.active_idx();
+        let dom = self.regime.last_domain;
         let mut parts = carve_parts_mut(self.arena.as_mut_slice(), &self.cfg, active);
-        head_backward_parts(&self.cfg, active, self.regime.banks_slice(), &mut parts, logit_errs, reg_errs);
+        head_backward_parts(&self.cfg, active, dom, self.regime.banks_slice(), &mut parts, logit_errs, reg_errs);
         backward_parts(&self.cfg, &mut parts);
     }
 
@@ -2020,6 +2062,9 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         train: bool,
         seu_guard: bool,
     ) -> (usize, f32) {
+        if train {
+            self.regime.set_active_domain(FeedbackDomain::Classification);
+        }
         let eff_train = train && !self.regime.is_probing();
         if seu_guard {
             let _ = self.scrub_all_seu();
@@ -2035,6 +2080,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         forward_parts(
             &self.cfg,
             active,
+            FeedbackDomain::Classification,
             self.regime.banks_slice(),
             &mut self.input_meta,
             &mut parts,
@@ -2096,6 +2142,8 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
                         update_bank_blending_rmsprop(
                             active,
                             self.regime.banks_slice(),
+                            FeedbackDomain::Classification,
+                            true,
                             parts.bank_active.blend_actor_u,
                             parts.opt_head.v_blend_actor_u,
                             parts.ws.g_blend_actor_u,
@@ -2111,7 +2159,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
 
             // 4. Update backbone & gates via RTRL
             apply_backbone_and_gate_rmsprop_parts(&self.cfg, active, &mut parts, false, 1.0, w_rtrl, g_lyap);
-            self.regime.record_active_train_step();
+            self.regime.record_domain_train_step(FeedbackDomain::Classification);
         }
 
         (pred, conf)
@@ -2143,6 +2191,9 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         seu_guard: bool,
         pred_out: &mut [f32],
     ) -> f32 {
+        if train {
+            self.regime.set_active_domain(FeedbackDomain::Regression);
+        }
         let eff_train = train && !self.regime.is_probing();
         if seu_guard {
             let _ = self.scrub_all_seu();
@@ -2158,6 +2209,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         forward_parts(
             &self.cfg,
             active,
+            FeedbackDomain::Regression,
             self.regime.banks_slice(),
             &mut self.input_meta,
             &mut parts,
@@ -2213,6 +2265,8 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
                 update_bank_blending_rmsprop(
                     active,
                     self.regime.banks_slice(),
+                    FeedbackDomain::Regression,
+                    false,
                     parts.bank_active.blend_reg_u,
                     parts.opt_head.v_blend_reg_u,
                     parts.ws.g_blend_reg_u,
@@ -2223,7 +2277,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
                 );
             }
             apply_backbone_and_gate_rmsprop_parts(&self.cfg, active, &mut parts, false, 1.0, rtrl_scale, g_lyap);
-            self.regime.record_active_train_step();
+            self.regime.record_domain_train_step(FeedbackDomain::Regression);
         }
 
         loss_val
@@ -2290,7 +2344,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         let active = self.regime.active_idx();
         let mut parts = carve_parts_mut(self.arena.as_mut_slice(), &self.cfg, active);
         apply_td_delta_parts(&self.cfg, &mut self.regime, active, &mut parts, td_err);
-        self.regime.record_active_train_step();
+        self.regime.record_domain_train_step(FeedbackDomain::Reinforcement);
     }
 
     /// Online RL step with optional `action_mask: Option<&[bool]>` and exact `TD(lambda)` eligibility traces.
@@ -2302,6 +2356,9 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         inject_seu: bool,
         seu_guard: bool,
     ) -> (usize, f32) {
+        if train {
+            self.regime.set_active_domain(FeedbackDomain::Reinforcement);
+        }
         let eff_train = train && !self.regime.is_probing();
         if inject_seu {
             let active = self.regime.active_idx();
@@ -2319,6 +2376,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         forward_parts(
             &self.cfg,
             active,
+            FeedbackDomain::Reinforcement,
             self.regime.banks_slice(),
             &mut self.input_meta,
             &mut parts,
@@ -2336,9 +2394,16 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
             )
             .clamp(-4.0, 4.0);
             apply_td_delta_parts(&self.cfg, &mut self.regime, active, &mut parts, td_prev);
-            self.regime.record_active_train_step();
+            self.regime.record_domain_train_step(FeedbackDomain::Reinforcement);
             self.has_pending_reward = false;
-            refresh_heads_parts(&self.cfg, active, self.regime.banks_slice(), &mut parts, mask);
+            refresh_heads_parts(
+                &self.cfg,
+                active,
+                FeedbackDomain::Reinforcement,
+                self.regime.banks_slice(),
+                &mut parts,
+                mask,
+            );
         }
 
         let act = if eff_train && na > 0 {
@@ -2621,6 +2686,7 @@ impl<A: FloatArena, B: BankMetaStore> XRayTelemetry for CayleyEngine<A, B> {
 fn forward_parts(
     cfg: &EngineConfig,
     active: usize,
+    domain: FeedbackDomain,
     banks: &[BankMeta],
     input_meta: &mut InputMeta,
     parts: &mut ArenaPartsMut<'_>,
@@ -2829,7 +2895,7 @@ fn forward_parts(
         );
     }
 
-    refresh_heads_parts(cfg, active, banks, parts, mask);
+    refresh_heads_parts(cfg, active, domain, banks, parts, mask);
 }
 
 #[axiom_zero]
@@ -2837,6 +2903,7 @@ fn forward_parts(
 fn head_backward_parts(
     cfg: &EngineConfig,
     active: usize,
+    domain: FeedbackDomain,
     banks: &[BankMeta],
     parts: &mut ArenaPartsMut<'_>,
     logit_errs: &[f32],
@@ -2863,8 +2930,11 @@ fn head_backward_parts(
         parts.ws.g_blend_actor_u.fill(0.0);
         parts.ws.g_blend_reg_u.fill(0.0);
         for b in 0..bb_n {
-            let populated = banks.get(b).map(|m| m.train_steps > 0).unwrap_or(false);
-            if b == active || !populated {
+            let (allow_a, allow_r) = banks
+                .get(b)
+                .map(|m| (bank_blend_eligible(m, domain, true), bank_blend_eligible(m, domain, false)))
+                .unwrap_or((false, false));
+            if b == active || (!allow_a && !allow_r) {
                 continue;
             }
             if let Some(oth) = carve_other_bank_ref(parts.pre_banks, parts.post_banks, cfg, active, b) {
@@ -2877,6 +2947,8 @@ fn head_backward_parts(
                     fdim,
                     blend_dim,
                     exact,
+                    allow_a,
+                    allow_r,
                     &oth,
                     ua,
                     ur,
@@ -2924,8 +2996,11 @@ fn head_backward_parts_ws_cls(
         let na = cfg.head.sanitized_classes();
         parts.ws.g_blend_actor_u.fill(0.0);
         for b in 0..bb_n {
-            let populated = banks.get(b).map(|m| m.train_steps > 0).unwrap_or(false);
-            if b == active || !populated {
+            let allow_a = banks
+                .get(b)
+                .map(|m| bank_blend_eligible(m, FeedbackDomain::Classification, true))
+                .unwrap_or(false);
+            if b == active || !allow_a {
                 continue;
             }
             if let Some(oth) = carve_other_bank_ref(parts.pre_banks, parts.post_banks, cfg, active, b) {
@@ -2936,6 +3011,8 @@ fn head_backward_parts_ws_cls(
                     fdim,
                     blend_dim,
                     exact,
+                    true,
+                    false,
                     &oth,
                     ua,
                     0.0,
@@ -2980,8 +3057,11 @@ fn head_backward_parts_ws_reg(
         let k_reg = cfg.head.sanitized_reg_dim();
         parts.ws.g_blend_reg_u.fill(0.0);
         for b in 0..bb_n {
-            let populated = banks.get(b).map(|m| m.train_steps > 0).unwrap_or(false);
-            if b == active || !populated {
+            let allow_r = banks
+                .get(b)
+                .map(|m| bank_blend_eligible(m, FeedbackDomain::Regression, false))
+                .unwrap_or(false);
+            if b == active || !allow_r {
                 continue;
             }
             if let Some(oth) = carve_other_bank_ref(parts.pre_banks, parts.post_banks, cfg, active, b) {
@@ -2992,6 +3072,8 @@ fn head_backward_parts_ws_reg(
                     fdim,
                     blend_dim,
                     exact,
+                    false,
+                    true,
                     &oth,
                     0.0,
                     ur,
@@ -3041,8 +3123,11 @@ fn head_backward_parts_ws_rl(
         // For RL critic blending trace use unscaled reg_err = [1.0] (matching e_reg_w += feat_gated)
         let crit_one = [1.0_f32];
         for b in 0..bb_n {
-            let populated = banks.get(b).map(|m| m.train_steps > 0).unwrap_or(false);
-            if b == active || !populated {
+            let allow_rl = banks
+                .get(b)
+                .map(|m| bank_blend_eligible(m, FeedbackDomain::Reinforcement, true))
+                .unwrap_or(false);
+            if b == active || !allow_rl {
                 continue;
             }
             if let Some(oth) = carve_other_bank_ref(parts.pre_banks, parts.post_banks, cfg, active, b) {
@@ -3055,6 +3140,8 @@ fn head_backward_parts_ws_rl(
                     fdim,
                     blend_dim,
                     exact,
+                    true,
+                    true,
                     &oth,
                     ua,
                     ur,
@@ -3377,6 +3464,7 @@ fn apply_backbone_and_gate_rmsprop_parts(
 fn refresh_heads_parts(
     cfg: &EngineConfig,
     active: usize,
+    domain: FeedbackDomain,
     banks: &[BankMeta],
     parts: &mut ArenaPartsMut<'_>,
     mask: Option<&[bool]>,
@@ -3403,8 +3491,11 @@ fn refresh_heads_parts(
         let k_reg = cfg.head.sanitized_reg_dim();
         let mut blended_cls = false;
         for b in 0..bb_n {
-            let populated = banks.get(b).map(|m| m.train_steps > 0).unwrap_or(false);
-            if b == active || !populated {
+            let (allow_a, allow_r) = banks
+                .get(b)
+                .map(|m| (bank_blend_eligible(m, domain, true), bank_blend_eligible(m, domain, false)))
+                .unwrap_or((false, false));
+            if b == active || (!allow_a && !allow_r) {
                 continue;
             }
             if let Some(oth) = carve_other_bank_ref(parts.pre_banks, parts.post_banks, cfg, active, b) {
@@ -3419,6 +3510,8 @@ fn refresh_heads_parts(
                     fdim,
                     blend_dim,
                     exact,
+                    allow_a,
+                    allow_r,
                     &oth,
                     ua,
                     ur,
@@ -3428,7 +3521,7 @@ fn refresh_heads_parts(
                     parts.ws.logits,
                     parts.ws.reg_pred,
                 );
-                if cfg.head.kind.has_classifier() {
+                if allow_a && cfg.head.kind.has_classifier() {
                     blended_cls = true;
                 }
             }
@@ -3572,12 +3665,14 @@ fn apply_td_delta_parts<B: BankMetaStore>(
             update_bank_blending_rmsprop(
                 active,
                 banks,
+                FeedbackDomain::Reinforcement,
+                true,
                 parts.bank_active.blend_actor_u,
                 parts.opt_head.v_blend_actor_u,
                 parts.ws.e_blend_actor_u,
                 td_err,
                 ba_lr,
-                0.005,
+                0.015,
                 exact,
             );
         }
@@ -3586,6 +3681,8 @@ fn apply_td_delta_parts<B: BankMetaStore>(
             update_bank_blending_rmsprop(
                 active,
                 banks,
+                FeedbackDomain::Reinforcement,
+                false,
                 parts.bank_active.blend_reg_u,
                 parts.opt_head.v_blend_reg_u,
                 parts.ws.e_blend_reg_u,

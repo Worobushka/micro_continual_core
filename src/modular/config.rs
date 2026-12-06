@@ -66,6 +66,8 @@ pub enum EngineProfile {
     HighDimSketch,
     /// Track 2 Unitary Limit (`min_alpha_sq = 0`, `lambda = 1.0`, exact 3-step Newton `inv_sqrt`).
     UnitaryLimit,
+    /// Compact "Cortical Columns" lifelong profile (`IndepBB` + `Cross-Bank Blending`, no heavy `ALL-ON` bands).
+    CorticalColumns,
 }
 
 /// Input conditioning and optional deterministic `Count-Sketch` projection configuration.
@@ -537,6 +539,18 @@ impl EngineConfig {
         c.regime.enable_bank_switching = false;
         c.regime.enable_bartlett_ph = false;
         c.regime.enable_surprise_rl = false;
+        c
+    }
+
+    /// Compact "Cortical Columns" lifelong profile (`IndepBB` + `Cross-Bank Blending` on `One-Config` backbone).
+    /// Avoids the heavy `ALL-ON` combine overhead while retaining independent column bases + positive transfer.
+    pub const fn cortical_columns(num_classes: usize, raw_in_dim: usize, max_banks: usize, seed: u64) -> Self {
+        let mut c = Self::one_config(num_classes, raw_in_dim, seed);
+        c.profile = EngineProfile::CorticalColumns;
+        c.backbone.shared_backbone = false;
+        c.head.enable_bank_blending = true;
+        c.regime.max_banks = if max_banks == 0 { 8 } else { max_banks };
+        c.regime.probe_episodes = 2;
         c
     }
 
