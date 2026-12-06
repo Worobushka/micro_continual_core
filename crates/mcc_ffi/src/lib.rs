@@ -712,7 +712,40 @@ mod tests {
             let mut d_act = -1i32;
             assert_eq!(mcc_decide_rl(hdl, xr.as_ptr(), 4, 1, 0, 1, &mut d_act, &mut val), MCC_OK);
             assert!((0..3).contains(&d_act));
+            // Allow negative target_class when has_target == 0 (standard -1 C sentinel)
+            assert_eq!(mcc_step_class(hdl, xr.as_ptr(), 4, -1, 0, 0, 1, &mut pred, &mut conf), MCC_OK);
             mcc_engine_free(hdl);
+
+            // Overlapping buffer rejection + undersized out_pred rejection + scratch growth check
+            let hr2 = mcc_engine_new_multi_reg(2, 4, 17);
+            let mut same_buf = [0.1_f32, 0.2, 0.3, 0.4];
+            assert_eq!(
+                mcc_step_reg(
+                    hr2,
+                    same_buf.as_ptr(),
+                    4,
+                    yr.as_ptr(),
+                    2,
+                    1,
+                    1,
+                    1,
+                    same_buf.as_mut_ptr(),
+                    2,
+                    &mut loss
+                ),
+                MCC_ERR_ARG
+            );
+            assert_eq!(
+                mcc_step_reg(hr2, xr.as_ptr(), 4, yr.as_ptr(), 2, 1, 1, 1, pr.as_mut_ptr(), 1, &mut loss),
+                MCC_ERR_ARG
+            );
+            let hrl2 = mcc_engine_new_continuous_rl(2, 4, 2, 19);
+            assert_eq!(
+                mcc_decide_continuous_rl(hrl2, same_buf.as_ptr(), 4, 1, 0, 1, same_buf.as_mut_ptr(), 2, &mut val),
+                MCC_ERR_ARG
+            );
+            mcc_engine_free(hr2);
+            mcc_engine_free(hrl2);
         }
     }
 }

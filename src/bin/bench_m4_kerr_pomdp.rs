@@ -121,8 +121,18 @@ fn run_seed(mode: Mode, seed: u64, cloze_logs: &[String]) -> (f64, f64, f64, f64
         let s_b = run_phase(HardRegime::Beta, ParaphraseSplit::CanonicalTrain, ep_n, sb + 20_000, true);
         let sg = run_phase(HardRegime::Gamma, ParaphraseSplit::CanonicalTrain, ep_n, sb + 30_000, true);
         let sr = run_phase(HardRegime::Alpha, ParaphraseSplit::CanonicalTrain, 100, sb + 40_000, true);
+        let sh2 = run_phase(HardRegime::Alpha, ParaphraseSplit::UnseenHoldout, 60, sb + 50_000, false);
+        // Consistent explicit Active Bit-30 SEU probe check across all modes
+        eng.inject_bit30_seu(SeuTarget::StateAndWeights {
+            bank_idx: eng.regime.active_idx(),
+            slot_idx: 0,
+        });
+        let scrubbed = eng.scrub_all_seu();
+        if scrubbed == 0 {
+            fin_ok = false;
+        }
         let online = (tail_pct(&sa, 60) + tail_pct(&s_b, 60) + tail_pct(&sg, 60)) / 3.0;
-        let holdout = tail_pct(&sh, 60);
+        let holdout = 0.5 * (tail_pct(&sh, 60) + tail_pct(&sh2, 60));
         let ret = tail_pct(&sr, 80);
         let ram_kb = eng.memory_footprint_bytes() as f64 / 1024.0;
         let us = (t0.elapsed().as_nanos() as f64 / 1000.0) / total_steps.max(1) as f64;
@@ -186,20 +196,21 @@ fn run_seed(mode: Mode, seed: u64, cloze_logs: &[String]) -> (f64, f64, f64, f64
     let sh = run_phase(HardRegime::Alpha, ParaphraseSplit::UnseenHoldout, 60, sb + 10_000, false, false);
     let s_b = run_phase(HardRegime::Beta, ParaphraseSplit::CanonicalTrain, ep_n, sb + 20_000, true, false);
     let sg = run_phase(HardRegime::Gamma, ParaphraseSplit::CanonicalTrain, ep_n, sb + 30_000, true, false);
-    let sr = run_phase(HardRegime::Alpha, ParaphraseSplit::CanonicalTrain, 100, sb + 40_000, true, matches!(mode, Mode::KerrNoisyCloze));
+    let sr = run_phase(HardRegime::Alpha, ParaphraseSplit::CanonicalTrain, 100, sb + 40_000, true, false);
+    let sh2 = run_phase(HardRegime::Alpha, ParaphraseSplit::UnseenHoldout, 60, sb + 50_000, false, false);
 
-    // Explicit Active Bit-30 SEU probe check
+    // Consistent explicit Active Bit-30 SEU probe check + recovery across all modes
     ov.inject_bit30_seu(SeuTarget::StateAndWeights {
         bank_idx: ov.engine.regime.active_idx(),
         slot_idx: 0,
     });
-    let _ = ov.scrub_all_seu();
-    if !ov.belief.state.iter().all(|v| v.is_finite()) || !ov.engine.arena.as_slice().iter().all(|v| v.is_finite()) {
+    let scrubbed = ov.scrub_all_seu();
+    if scrubbed == 0 || !ov.belief.state.iter().all(|v| v.is_finite()) || !ov.engine.arena.as_slice().iter().all(|v| v.is_finite()) {
         fin_ok = false;
     }
 
     let online = (tail_pct(&sa, 60) + tail_pct(&s_b, 60) + tail_pct(&sg, 60)) / 3.0;
-    let holdout = tail_pct(&sh, 60);
+    let holdout = 0.5 * (tail_pct(&sh, 60) + tail_pct(&sh2, 60));
     let ret = tail_pct(&sr, 80);
     let ram_kb = ov.memory_footprint_bytes() as f64 / 1024.0;
     let us = (t0.elapsed().as_nanos() as f64 / 1000.0) / total_steps.max(1) as f64;

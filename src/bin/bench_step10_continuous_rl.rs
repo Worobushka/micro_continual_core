@@ -77,6 +77,7 @@ fn eval_pendulum_aba(var: Variant, seed: u64) -> (f64, f64, f64) {
     let cfg = var.make_cfg(1, 3, seed);
     let mut eng = DynamicEngine::new(cfg);
     let mut rng = splitmix64(seed ^ 0xA4A4_0001);
+    let mut shuf_rng = splitmix64(seed ^ 0x540F_0001);
     let shuffle = matches!(var, Variant::RewardShuffle);
     let mut act = [0.0_f32; 1];
 
@@ -97,7 +98,7 @@ fn eval_pendulum_aba(var: Variant, seed: u64) -> (f64, f64, f64) {
                 th = (th + 0.025 * th_dot).clamp(-std::f64::consts::PI, std::f64::consts::PI);
                 let r = (th.cos() - 0.08 * th_dot * th_dot - 0.04 * u * u) as f32;
                 let fed_r = if shuffle {
-                    rand_signed_f32(&mut rng) * 0.5
+                    rand_signed_f32(&mut shuf_rng) * 0.5
                 } else {
                     r
                 };
@@ -106,7 +107,12 @@ fn eval_pendulum_aba(var: Variant, seed: u64) -> (f64, f64, f64) {
             }
             eng.observe_rl_reward(0.0, &[1.0, 0.0, 0.0], true, true);
             let mean_step_r = ep_ret / steps as f64;
-            let score01 = sanitize_f32(((mean_step_r + 2.5) / 3.5) as f32).clamp(0.0, 1.0);
+            let score01 = if shuffle {
+                shuf_rng = splitmix64(shuf_rng);
+                ((shuf_rng >> 40) as f32) / ((1u64 << 24) as f32)
+            } else {
+                sanitize_f32(((mean_step_r + 2.5) / 3.5) as f32).clamp(0.0, 1.0)
+            };
             let _ = eng.end_episode_score(score01, true);
             if ep + 30 >= episodes {
                 tail_scores.push(mean_step_r);
@@ -125,6 +131,7 @@ fn eval_cont_cartpole(var: Variant, seed: u64, seu_period: usize) -> (f64, u64, 
     let cfg = var.make_cfg(1, 4, seed);
     let mut eng = DynamicEngine::new(cfg);
     let mut rng = splitmix64(seed ^ 0xCA70_0002);
+    let mut shuf_rng = splitmix64(seed ^ 0x540F_0002);
     let shuffle = matches!(var, Variant::RewardShuffle);
     let mut act = [0.0_f32; 1];
     let mut tail = Vec::new();
@@ -171,13 +178,19 @@ fn eval_cont_cartpole(var: Variant, seed: u64, seu_period: usize) -> (f64, u64, 
             total_steps += 1;
             let done = x.abs() > 2.4 || th.abs() > 0.25 || surv >= 200;
             let r = if x.abs() > 2.4 || th.abs() > 0.25 { -1.0_f32 } else { 0.05_f32 };
-            let fed_r = if shuffle { rand_signed_f32(&mut rng) * 0.5 } else { r };
+            let fed_r = if shuffle { rand_signed_f32(&mut shuf_rng) * 0.5 } else { r };
             eng.observe_rl_reward(fed_r, &obs, done, true);
             if done {
                 break;
             }
         }
-        let _ = eng.end_episode_score((surv as f32 / 200.0).clamp(0.0, 1.0), true);
+        let cp_score = if shuffle {
+            shuf_rng = splitmix64(shuf_rng);
+            ((shuf_rng >> 40) as f32) / ((1u64 << 24) as f32)
+        } else {
+            (surv as f32 / 200.0).clamp(0.0, 1.0)
+        };
+        let _ = eng.end_episode_score(cp_score, true);
         if ep >= 190 {
             tail.push(surv as f64);
         }
@@ -189,6 +202,7 @@ fn eval_2link_reacher(var: Variant, seed: u64) -> f64 {
     let cfg = var.make_cfg(2, 8, seed);
     let mut eng = DynamicEngine::new(cfg);
     let mut rng = splitmix64(seed ^ 0x2E4C_0003);
+    let mut shuf_rng = splitmix64(seed ^ 0x540F_0003);
     let shuffle = matches!(var, Variant::RewardShuffle);
     let mut act = [0.0_f32; 2];
     let mut tail = Vec::new();
@@ -228,11 +242,16 @@ fn eval_2link_reacher(var: Variant, seed: u64) -> f64 {
             let dist = ((tx - ex2).powi(2) + (ty - ey2).powi(2)).sqrt();
             sum_dist += dist;
             let r = (-dist - 0.02 * (act[0] * act[0] + act[1] * act[1]) as f64) as f32;
-            let fed_r = if shuffle { rand_signed_f32(&mut rng) * 0.5 } else { r };
+            let fed_r = if shuffle { rand_signed_f32(&mut shuf_rng) * 0.5 } else { r };
             eng.observe_rl_reward(fed_r, &obs, t + 1 == steps, true);
         }
         let mean_d = sum_dist / steps as f64;
-        let score = (1.0 - mean_d).clamp(0.0, 1.0) as f32;
+        let score = if shuffle {
+            shuf_rng = splitmix64(shuf_rng);
+            ((shuf_rng >> 40) as f32) / ((1u64 << 24) as f32)
+        } else {
+            (1.0 - mean_d).clamp(0.0, 1.0) as f32
+        };
         let _ = eng.end_episode_score(score, true);
         if ep >= 190 {
             tail.push(-mean_d);
@@ -259,6 +278,7 @@ fn main() {
         let mut cps = Vec::with_capacity(n_seeds);
         let mut rcs = Vec::with_capacity(n_seeds);
         let mut seus = Vec::with_capacity(n_seeds);
+        let mut seu_missing = 0usize;
         let mut nans = 0usize;
 
         for s in 0..n_seeds {
@@ -275,7 +295,7 @@ fn main() {
             if matches!(var, Variant::Full) {
                 seus.push(cp_seu);
                 if faults == 0 {
-                    nans += 1;
+                    seu_missing += 1;
                 }
             }
             if n1 || n2 {
@@ -297,7 +317,10 @@ fn main() {
         );
         if matches!(var, Variant::Full) {
             let (ms, ss) = mean_std(&seus);
-            println!("  -> Full + Bit-30 Active SEU /200 steps on CartPole: {:.1}±{:.1}", ms, ss);
+            println!(
+                "  -> Full + Bit-30 Active SEU /200 steps on CartPole: {:.1}±{:.1} (seu_missing={})",
+                ms, ss, seu_missing
+            );
         }
     }
     println!("Elapsed: {:.2}s", t0.elapsed().as_secs_f64());

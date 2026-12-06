@@ -9,9 +9,12 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use micro_continual_core::math::splitmix64;
+use micro_continual_core::fixed_point::{FixedCayleyCore, Q39_24, Q8_24, FIXED_2D_SLOTS};
+use micro_continual_core::math::{rational_probs_p4_into, splitmix64};
 use micro_continual_core::modular::config::EngineConfig;
 use micro_continual_core::modular::engine::DynamicEngine;
+use micro_continual_core::modular::heads::eval_continuous_cauchy_kernel_and_grads;
+use micro_continual_core::modular::input::spatial_d4_project;
 
 fn compute_macro_f1(y_true: &[usize], y_pred: &[usize], num_classes: usize) -> f64 {
     let mut sum_f1 = 0.0_f64;
@@ -155,6 +158,106 @@ fn export_reg_drift(dir: &Path) -> (f64, usize) {
     (rmse, ram)
 }
 
+fn write_kernel_reference(dir: &Path) {
+    // 1. Cauchy kernel + derivatives across 6 parameter tuples
+    let cauchy_cases: Vec<String> = [
+        (-0.85_f32, -0.4_f32, 0.1_f32, 0.3_f32, 0.0_f32, false),
+        (0.45, 0.25, -0.2, 0.65, 0.0, true),
+        (0.75, -0.1, 0.25, -0.45, 0.85, true),
+        (-0.3, 0.6, 0.0, 0.9, 0.75, false),
+        (1.2, -0.9, 0.15, -1.1, 0.0, true),
+        (0.0, 0.0, 0.2, 0.0, 0.5, true),
+    ]
+    .iter()
+    .map(|&(z, s, po, ar, rho, ex)| {
+        let (k, mc, si, dz, ds, sj, dg) =
+            eval_continuous_cauchy_kernel_and_grads(z, s, po, ar, rho, ex, false);
+        format!(
+            "{{ \"z\": {z:.9}, \"s\": {s:.9}, \"prev_ou\": {po:.9}, \"a_raw\": {ar:.9}, \"rho\": {rho:.9}, \"exact\": {ex}, \"kernel\": {k:.9}, \"mu_cond\": {mc:.9}, \"sig_innov\": {si:.9}, \"dlogk_dz\": {dz:.9}, \"dlogk_ds\": {ds:.9}, \"sig_j\": {sj:.9}, \"dsig_ds\": {dg:.9} }}"
+        )
+    })
+    .collect();
+
+    // 2. SpatialD4 deterministic 5x5 grid
+    let mut grid = [0.0_f32; 25];
+    for (i, g) in grid.iter_mut().enumerate() {
+        *g = ((i * 7 % 17) as f32) * 0.19 - 1.2;
+    }
+    let mut d4_feat = [0.0_f32; 16];
+    let _ = spatial_d4_project(&grid, 5, &mut d4_feat);
+    let grid_s: Vec<String> = grid.iter().map(|v| format!("{v:.9}")).collect();
+    let d4_s: Vec<String> = d4_feat.iter().map(|v| format!("{v:.9}")).collect();
+
+    // 3. Rational p=4 probs
+    let p4_inputs = [
+        [0.5_f32, -0.3, 1.2, -2.0],
+        [-3.0, -3.0, -3.0, -3.0],
+        [4.0, -1.5, 0.0, 2.25],
+        [-12.0, 0.1, -0.2, 0.0],
+    ];
+    let mut p4_cases = Vec::new();
+    for &inp in &p4_inputs {
+        let mut pr = [0.0_f32; 4];
+        let mut psi = [0.0_f32; 4];
+        rational_probs_p4_into(&inp, &mut pr, &mut psi);
+        let ins: Vec<String> = inp.iter().map(|v| format!("{v:.9}")).collect();
+        let prs: Vec<String> = pr.iter().map(|v| format!("{v:.9}")).collect();
+        let psis: Vec<String> = psi.iter().map(|v| format!("{v:.9}")).collect();
+        p4_cases.push(format!(
+            "{{ \"logits\": [{}], \"probs\": [{}], \"psi\": [{}] }}",
+            ins.join(", "),
+            prs.join(", "),
+            psis.join(", ")
+        ));
+    }
+
+    // 4. 30-step FixedCayleyCore zero-drive unitary rotation
+    let mut fc = FixedCayleyCore::new(2, 2, 603);
+    fc.in_w.fill(Q8_24(0));
+    let mut omegas = Vec::with_capacity(FIXED_2D_SLOTS);
+    let mut init_xy = Vec::with_capacity(FIXED_2D_SLOTS);
+    for k in 0..FIXED_2D_SLOTS {
+        let x0 = 0.5_f32 + 0.02 * (k as f32);
+        let y0 = -0.35_f32;
+        let w = fc.omega[k].to_f32_boundary();
+        let t = w * 0.5;
+        let c = (1.0 - t * t) / (1.0 + t * t);
+        let s = (2.0 * t) / (1.0 + t * t);
+        fc.lc_cache[k] = Q8_24::from_f32_boundary(c);
+        fc.ls_cache[k] = Q8_24::from_f32_boundary(s);
+        fc.b_state[2 * k] = Q8_24::from_f32_boundary(x0);
+        fc.b_state[2 * k + 1] = Q8_24::from_f32_boundary(y0);
+        omegas.push(format!("{:.9}", fc.omega[k].to_f32_boundary()));
+        init_xy.push(format!("[{:.9}, {:.9}]", fc.b_state[2 * k].to_f32_boundary(), fc.b_state[2 * k + 1].to_f32_boundary()));
+    }
+    let zero_x = [Q39_24(0), Q39_24(0)];
+    for _ in 0..30usize {
+        fc.forward_q(&zero_x, false, false);
+    }
+    let final_xy: Vec<String> = (0..FIXED_2D_SLOTS)
+        .map(|k| format!("[{:.9}, {:.9}]", fc.b_state[2 * k].to_f32_boundary(), fc.b_state[2 * k + 1].to_f32_boundary()))
+        .collect();
+
+    let json = format!(
+        concat!(
+            "{{\n",
+            "  \"cauchy_cases\": [{}],\n",
+            "  \"spatial_d4\": {{ \"side\": 5, \"grid\": [{}], \"features\": [{}] }},\n",
+            "  \"p4_cases\": [{}],\n",
+            "  \"q24_rotation\": {{ \"steps\": 30, \"omegas\": [{}], \"init_xy\": [{}], \"final_xy\": [{}] }}\n",
+            "}}\n"
+        ),
+        cauchy_cases.join(", "),
+        grid_s.join(", "),
+        d4_s.join(", "),
+        p4_cases.join(", "),
+        omegas.join(", "),
+        init_xy.join(", "),
+        final_xy.join(", ")
+    );
+    fs::write(dir.join("kernel_reference.json"), json).expect("write kernel_reference.json");
+}
+
 fn main() {
     let dir = Path::new("target/oracle_streams");
     fs::create_dir_all(dir).expect("create target/oracle_streams");
@@ -162,6 +265,7 @@ fn main() {
     let (bin_acc, bin_f1, bin_ram) = export_binary_drift(dir);
     let (mc_acc, mc_f1, mc_ram) = export_multiclass_cortical(dir);
     let (reg_rmse, reg_ram) = export_reg_drift(dir);
+    write_kernel_reference(dir);
 
     let summary_path = dir.join("summary.json");
     let summary = format!(

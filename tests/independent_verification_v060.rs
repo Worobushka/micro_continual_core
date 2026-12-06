@@ -11,9 +11,10 @@
 
 use micro_continual_core::algebra::rational_sat_and_deriv;
 use micro_continual_core::fixed_point::{
-    q24_mul, FixedCayleyCore, FixedCayleyCoreNoStd, Q24_ONE_I64, Q39_24, Q8_24, FIXED_2D_SLOTS,
+    q24_mul, q24_rational_p4_into, FixedCayleyCore, FixedCayleyCoreNoStd, Q24_ONE, Q24_ONE_I64,
+    Q39_24, Q8_24, FIXED_2D_SLOTS,
 };
-use micro_continual_core::math::splitmix64;
+use micro_continual_core::math::{rational_pos_and_deriv, rational_probs_p4_into, splitmix64};
 use micro_continual_core::modular::arena::FloatArena;
 use micro_continual_core::modular::config::{required_floats, EngineConfig, HeadKind};
 use micro_continual_core::modular::engine::{ArenaEngine, DynamicEngine, StaticEngine};
@@ -21,7 +22,8 @@ use micro_continual_core::modular::heads::eval_continuous_cauchy_kernel_and_grad
 use micro_continual_core::modular::input::spatial_d4_project;
 use micro_continual_core::modular::regime::{BankMeta, BankMetaStore, FeedbackDomain};
 use micro_continual_core::modular::traits::{FaultInjectable, SeuTarget};
-use micro_continual_core::serde_bin::BankQuant;
+use micro_continual_core::modular::KerrEpisodicOverlay;
+use micro_continual_core::serde_bin::{fnv1a64_bytes, BankQuant, SerdeError};
 
 fn d4_transform_grid(src: &[f32], side: usize, op: usize) -> Vec<f32> {
     let mut dst = vec![0.0_f32; side * side];
@@ -196,38 +198,45 @@ fn test_stage6_meta4_zero_false_positive_seu_scrubs_on_nominal_runs() {
 
 #[test]
 fn test_stage6_fd_gradients_continuous_cauchy_and_long_horizon_t450() {
-    // 1. Exact central FD verification of ContinuousActorCritic Cauchy+OU log-kernel derivatives
+    // 1. Exact central FD verification of ContinuousActorCritic Cauchy+OU log-kernel & scale derivatives
     let eps = 1e-3_f64;
     for &rho in &[0.0_f32, 0.75_f32] {
         for &exact in &[false, true] {
-            for &zi in &[-0.9_f32, -0.2, 0.35, 0.85] {
-                for &si in &[-0.8_f32, 0.0, 0.45] {
-                    let prev_ou = 0.2_f32;
-                    let a_raw = 0.55_f32;
-                    let (_, _, _, dlogk_dz, dlogk_ds, _, _) =
-                        eval_continuous_cauchy_kernel_and_grads(zi, si, prev_ou, a_raw, rho, exact, false);
+            for &(prev_ou, a_raw) in &[(-0.35_f32, -0.15_f32), (0.2_f32, 0.55_f32)] {
+                for &zi in &[-0.9_f32, -0.2, 0.35, 0.85] {
+                    for &si in &[-0.8_f32, 0.0, 0.45] {
+                        let (_, _, _, dlogk_dz, dlogk_ds, _, dsig_ds) =
+                            eval_continuous_cauchy_kernel_and_grads(zi, si, prev_ou, a_raw, rho, exact, false);
 
-                    let logk = |z: f32, s: f32| -> f64 {
-                        let (k, _, _, _, _, _, _) =
-                            eval_continuous_cauchy_kernel_and_grads(z, s, prev_ou, a_raw, rho, exact, false);
-                        (k as f64).ln()
-                    };
-                    let fd_z = (logk(zi + eps as f32, si) - logk(zi - eps as f32, si)) / (2.0 * eps);
-                    let fd_s = (logk(zi, si + eps as f32) - logk(zi, si - eps as f32)) / (2.0 * eps);
-                    assert!(
-                        ((dlogk_dz as f64) - fd_z).abs() < 2e-3,
-                        "dlogk_dz mismatch (rho={rho}, exact={exact}, z={zi}): ana={dlogk_dz} vs fd={fd_z}"
-                    );
-                    assert!(
-                        ((dlogk_ds as f64) - fd_s).abs() < 2e-3,
-                        "dlogk_ds mismatch (rho={rho}, exact={exact}, s={si}): ana={dlogk_ds} vs fd={fd_s}"
-                    );
+                        let logk = |z: f32, s: f32| -> (f64, f64) {
+                            let (k, _, _, _, _, sg, _) =
+                                eval_continuous_cauchy_kernel_and_grads(z, s, prev_ou, a_raw, rho, exact, false);
+                            ((k as f64).ln(), sg as f64)
+                        };
+                        let fd_z = (logk(zi + eps as f32, si).0 - logk(zi - eps as f32, si).0) / (2.0 * eps);
+                        let (lk_sp, sg_p) = logk(zi, si + eps as f32);
+                        let (lk_sm, sg_m) = logk(zi, si - eps as f32);
+                        let fd_s = (lk_sp - lk_sm) / (2.0 * eps);
+                        let fd_sig = (sg_p - sg_m) / (2.0 * eps);
+                        assert!(
+                            ((dlogk_dz as f64) - fd_z).abs() < 2e-3,
+                            "dlogk_dz mismatch (rho={rho}, exact={exact}, z={zi}): ana={dlogk_dz} vs fd={fd_z}"
+                        );
+                        assert!(
+                            ((dlogk_ds as f64) - fd_s).abs() < 2e-3,
+                            "dlogk_ds mismatch (rho={rho}, exact={exact}, s={si}): ana={dlogk_ds} vs fd={fd_s}"
+                        );
+                        assert!(
+                            ((dsig_ds as f64) - fd_sig).abs() < 2e-3,
+                            "dsig_ds mismatch (s={si}): ana={dsig_ds} vs fd={fd_sig}"
+                        );
+                    }
                 }
             }
         }
     }
 
-    // 2. Short T=5 & Long T=450 trajectory boundedness & non-vanishing gradient norm under unit-length normalization
+    // 2. Short T=5 & Long T=450 trajectory state & instantaneous RTRL step stability
     for &horizon in &[5usize, 450usize] {
         let mut cfg = EngineConfig::one_config(2, 4, 501 + horizon as u64);
         cfg.backbone.enable_local_feedback = true;
@@ -240,18 +249,23 @@ fn test_stage6_fd_gradients_continuous_cauchy_and_long_horizon_t450() {
             let (_, conf) = eng.step_supervised_class(&x, cls, true, true, true);
             assert!(conf.is_finite() && (0.0..=1.0).contains(&conf));
         }
+        let d_before = eng.state_digest_fnv1a();
+        eng.compute_instant_rtrl_grads(&[0.5, -0.5], &[0.1]);
+        assert!(d_before != 0);
         assert_eq!(eng.total_seu_faults(), 0, "Horizon {horizon} triggered unexpected SEU scrub");
         let l2: f32 = eng.feat_gated().iter().map(|v| v * v).sum();
         assert!(l2.is_finite() && l2 > 1e-6, "Horizon {horizon} state collapsed (l2={l2})");
     }
 
-    // 3. Rational saturation derivative check
-    for &z in &[-2.5_f32, -0.7, 0.0, 0.9, 2.2] {
-        let (_, da) = rational_sat_and_deriv(z, true);
-        let (vp, _) = rational_sat_and_deriv(z + 1e-3, true);
-        let (vm, _) = rational_sat_and_deriv(z - 1e-3, true);
-        let fd = (vp - vm) / 2e-3;
-        assert!((da - fd).abs() < 2e-3, "rational_sat deriv at z={z}: {da} vs {fd}");
+    // 3. Rational saturation derivative check (both exact=false and exact=true)
+    for &exact in &[false, true] {
+        for &z in &[-2.5_f32, -0.7, 0.0, 0.9, 2.2] {
+            let (_, da) = rational_sat_and_deriv(z, exact);
+            let (vp, _) = rational_sat_and_deriv(z + 1e-3, exact);
+            let (vm, _) = rational_sat_and_deriv(z - 1e-3, exact);
+            let fd = (vp - vm) / 2e-3;
+            assert!((da - fd).abs() < 2e-3, "rational_sat deriv (exact={exact}) at z={z}: {da} vs {fd}");
+        }
     }
 }
 
@@ -386,6 +400,40 @@ fn test_stage6_10k_step_differential_equivalence_and_f64_oracle() {
         }
     }
     let _ = q24_mul(Q8_24(Q24_ONE_I64 as i32), Q8_24(Q24_ONE_I64 as i32));
+
+    // 4. DynamicEngine OneConfig rational p=4 probs & ContinuousActorCritic mean/scale vs f64 reference
+    let mut d_ref = DynamicEngine::new(EngineConfig::one_config(4, 4, 604));
+    d_ref.start_episode();
+    let x4 = [0.4_f32, -0.6, 0.3, -0.2];
+    for step in 0..10usize {
+        let _ = d_ref.step_supervised_class(&x4, step % 4, true, true, true);
+        let logits = d_ref.logits();
+        let mut p_f32 = [0.0_f32; 4];
+        let mut psi_f32 = [0.0_f32; 4];
+        rational_probs_p4_into(logits, &mut p_f32, &mut psi_f32);
+        let max_l = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+        let ws: Vec<f64> = logits
+            .iter()
+            .map(|&l| {
+                let z = (l as f64 - max_l).clamp(-20.0, 0.0);
+                let q = 1.0 - 0.5 * z + 0.125 * z * z;
+                1.0 / (q * q * q * q)
+            })
+            .collect();
+        let sw: f64 = ws.iter().sum();
+        for i in 0..4usize {
+            assert!(((p_f32[i] as f64) - ws[i] / sw).abs() < 1e-5);
+            assert!(((d_ref.probs()[i] as f64) - ws[i] / sw).abs() < 1e-5);
+        }
+    }
+    let mut c_ref = DynamicEngine::new(EngineConfig::continuous_rl(2, 4, 2, 605));
+    c_ref.start_episode();
+    let mut c_act = [0.0_f32; 2];
+    let _ = c_ref.decide_continuous_rl(&x4, &mut c_act, false, false, true);
+    let mu0_got = c_ref.probs()[0] as f64;
+    let z0 = c_ref.logits()[0] as f64;
+    let mu0_exp = z0 / (1.0 + z0 * z0).sqrt();
+    assert!((mu0_got - mu0_exp).abs() < 1e-5);
 }
 
 #[test]
@@ -420,7 +468,7 @@ fn test_stage6_metamorphic_d4_prefix_unitary_and_modality_isolation() {
         );
     }
 
-    // 2. Prefix determinism: identical first 200 steps -> exact digest & prediction match regardless of future tail
+    // 2. Prefix determinism: step-by-step exact prefix match + causal snapshot vs diverging suffix tail
     let cfg = EngineConfig::one_config(4, 6, 701);
     let mut e1 = DynamicEngine::new(cfg);
     let mut e2 = DynamicEngine::new(cfg);
@@ -428,30 +476,55 @@ fn test_stage6_metamorphic_d4_prefix_unitary_and_modality_isolation() {
     e2.start_episode();
     let x = [0.2_f32, -0.5, 0.7, -0.1, 0.3, -0.8];
     for t in 0..200usize {
-        let _ = e1.step_supervised_class(&x, t % 4, true, true, true);
-        let _ = e2.step_supervised_class(&x, t % 4, true, true, true);
+        let (p1, c1) = e1.step_supervised_class(&x, t % 4, true, true, true);
+        let (p2, c2) = e2.step_supervised_class(&x, t % 4, true, true, true);
+        assert_eq!(p1, p2);
+        assert_eq!(c1.to_bits(), c2.to_bits());
     }
-    assert_eq!(e1.state_digest_fnv1a(), e2.state_digest_fnv1a());
+    let e2_prefix_digest = e2.state_digest_fnv1a();
+    assert_eq!(e1.state_digest_fnv1a(), e2_prefix_digest);
+    let x_div = [-0.9_f32, 0.8, -0.7, 0.6, -0.5, 0.4];
+    for t in 200..240usize {
+        let _ = e2.step_supervised_class(&x_div, (t + 2) % 4, true, true, true);
+    }
+    assert_ne!(e1.state_digest_fnv1a(), e2.state_digest_fnv1a());
 
-    // 3. Modality isolation on CorticalColumns: bad RL episodes after cls training cannot contaminate cls bank switch count
+    // 3. Modality isolation on CorticalColumns: RL phase cannot corrupt Bank 0 classification accuracy or domain counts
     let mut mc = DynamicEngine::new(EngineConfig::cortical_columns(3, 4, 4, 702));
     mc.start_episode();
-    let xc = [0.5_f32, -0.5, 0.25, -0.25];
-    for t in 0..40usize {
-        let _ = mc.step_supervised_class(&xc, t % 3, true, true, true);
+    let cls_probes = [
+        [1.0_f32, -0.5, -0.5, 0.0],
+        [-0.5_f32, 1.0, -0.5, 0.0],
+        [-0.5_f32, -0.5, 1.0, 0.0],
+    ];
+    for t in 0..120usize {
+        let cls = t % 3;
+        let _ = mc.step_supervised_class(&cls_probes[cls], cls, true, true, true);
     }
+    let _ = mc.end_episode_score_domain_outcome(0.95, FeedbackDomain::Classification, true);
+    let mut preds_before = [0usize; 3];
+    for c in 0..3usize {
+        preds_before[c] = mc.step_supervised_class(&cls_probes[c], c, false, false, false).0;
+        assert_eq!(preds_before[c], c, "Expected clean cls before RL on class {c}");
+    }
+    let b0_cls_steps = mc.regime.banks.as_slice()[0].cls_steps;
     let sw_before = mc.regime.bank_switches;
     for ep in 0..15usize {
         for _ in 0..5usize {
-            let _ = mc.decide_rl(&xc, true, false, true);
-            mc.observe_rl_reward(-1.0, &xc, false, true);
+            let _ = mc.decide_rl(&cls_probes[0], true, false, true);
+            mc.observe_rl_reward(-1.0, &cls_probes[0], false, true);
         }
         let _ = mc.end_episode_score_domain_outcome(0.05 * ((ep % 2) as f32), FeedbackDomain::Reinforcement, true);
     }
-    // Check that classification domain tracking never merged into RL stats
-    assert_eq!(mc.regime.banks.as_slice()[0].cls_steps, 40);
+    assert_eq!(mc.regime.banks.as_slice()[0].cls_steps, b0_cls_steps);
     assert!(mc.regime.banks.as_slice()[0].rl_steps > 0);
-    assert!(mc.regime.bank_switches >= sw_before);
+    // Switching back to Bank 0 (origin classification bank) retains classification accuracy
+    mc.set_active_bank(0);
+    for c in 0..3usize {
+        let pred_after = mc.step_supervised_class(&cls_probes[c], c, false, false, false).0;
+        assert_eq!(pred_after, preds_before[c], "RL contaminated Bank 0 cls pred for class {c}");
+    }
+    assert!(sw_before <= 4);
 }
 
 #[test]
@@ -517,7 +590,8 @@ fn test_stage6_fuzz_million_steps_and_10k_corrupt_serde_buffers() {
                 let pos = ((rng >> 16) as usize) % buf.len();
                 buf[pos] ^= (((rng >> 8) & 0xFE) as u8).max(1);
             }
-            let _ = clean_clone.load_checkpoint_in_place(&buf);
+            let res = clean_clone.load_checkpoint_in_place(&buf);
+            assert!(res.is_err(), "Corrupt MCC6 iter {i} unexpectedly returned Ok!");
         } else {
             let mut buf = if (i & 2) == 0 {
                 let len = (rng as usize) % (valid_cap.len() + 16);
@@ -529,7 +603,8 @@ fn test_stage6_fuzz_million_steps_and_10k_corrupt_serde_buffers() {
                 let pos = ((rng >> 20) as usize) % buf.len();
                 buf[pos] ^= (((rng >> 12) & 0xFE) as u8).max(1);
             }
-            let _ = clean_clone.import_bank_from_slice(0, &buf);
+            let res = clean_clone.import_bank_from_slice(0, &buf);
+            assert!(res.is_err(), "Corrupt MCB6 iter {i} unexpectedly returned Ok!");
         }
         assert_eq!(
             clean_clone.state_digest_fnv1a(),
@@ -537,4 +612,67 @@ fn test_stage6_fuzz_million_steps_and_10k_corrupt_serde_buffers() {
             "Corrupt buffer iter {i} mutated destination state!"
         );
     }
+}
+
+#[test]
+fn test_audit_regressions_q24_p4_no_floor_q14_qscale_and_probe_fail_lru_evict() {
+    // 1. Auditor A #1: q24_rational_p4_into has no 1/128 saturation floor at z = -20
+    let logits = [Q8_24(0), Q8_24(-20 * Q24_ONE)];
+    let mut probs = [Q8_24(0); 2];
+    let mut psi = [Q8_24(0); 2];
+    q24_rational_p4_into(&logits, &mut probs, &mut psi);
+    let sup_p = probs[1].to_f32_boundary();
+    assert!(
+        sup_p < 1e-5,
+        "Auditor A #1 regression: suppressed prob={sup_p} still saturated!"
+    );
+
+    // 2. Auditor A #3: MCB6 Q14 import rejects q_scale <= 1e-11 even with valid checksum
+    let eng_src = DynamicEngine::new(EngineConfig::cortical_columns(3, 6, 3, 901));
+    let mut cap = eng_src.export_bank_bytes(0, BankQuant::Q14).expect("export");
+    // Overwrite q_scale field (bytes 20..24) with 1e-20_f32 and recompute FNV-1a checksum
+    let tiny_bits = (1e-20_f32).to_le_bytes();
+    cap[20..24].copy_from_slice(&tiny_bits);
+    let payload_end = cap.len() - 8;
+    let new_chk = fnv1a64_bytes(&cap[..payload_end]).to_le_bytes();
+    cap[payload_end..].copy_from_slice(&new_chk);
+    let mut eng_dst = DynamicEngine::new(EngineConfig::cortical_columns(3, 6, 3, 902));
+    assert_eq!(
+        eng_dst.import_bank_from_slice(0, &cap),
+        Err(SerdeError::ConfigMismatch)
+    );
+
+    // 3. Auditor C #1: 2-bank KerrEpisodicOverlay probe-fail LRU eviction (switched==false && evicted_lru==true)
+    // must still clear obs_banks/belief_banks/engine weights on new_bank!
+    let mut ov = KerrEpisodicOverlay::new(6, 2, 903);
+    ov.start_episode();
+    let _ = ov.decide_text("bank zero incident memory entry", true, false, true);
+    ov.observe_step_reward(1.0);
+    let _ = ov.end_episode_with_solved(1.0, true, true);
+
+    // Simulate populated Bank 1 being probed from origin Bank 0, then probe fails while Bank 1 is LRU
+    ov.engine.set_active_bank(1);
+    ov.start_episode();
+    let _ = ov.decide_text("bank one old stale memory pattern", true, false, true);
+    ov.observe_step_reward(1.0);
+    let _ = ov.end_episode_with_solved(1.0, true, true);
+    assert!(ov.obs_banks[1].active_count > 0 && ov.belief_banks[1].active_count > 0);
+
+    // Force probe state on active Bank 1 with origin Bank 0 and low score -> probe fails, evicts Bank 1 (`switched == false && evicted_lru == true`)
+    ov.engine.regime.probe_origin_slot = 0;
+    ov.engine.regime.probe_eps_left = 1;
+    ov.engine.regime.probe_score_sum = 0.0;
+    ov.engine.regime.probe_score_cnt = 0;
+    ov.engine.regime.banks.as_mut_slice()[1].cooldown_until = ov.engine.regime.total_episodes + 50;
+    let _ = ov.end_episode_with_solved(0.0, false, true);
+    assert_eq!(ov.engine.regime.active_idx(), 1);
+    assert_eq!(
+        ov.obs_banks[1].active_count, 0,
+        "Auditor C #1 regression: probe-fail LRU eviction left stale obs_bank!"
+    );
+    assert_eq!(
+        ov.belief_banks[1].active_count, 0,
+        "Auditor C #1 regression: probe-fail LRU eviction left stale belief_bank!"
+    );
+    let _ = rational_pos_and_deriv(0.0);
 }

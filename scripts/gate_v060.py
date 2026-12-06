@@ -37,7 +37,7 @@ def main():
         ("Build release mcc_ffi C-ABI shared library", ["cargo", "build", "--release", "-p", "mcc_ffi"]),
         ("Python ctypes FFI self-test", [sys.executable, "scripts/mcc_python.py", "--self-test"]),
         ("Export Stage 6 external oracle streams", ["cargo", "run", "--release", "--bin", "export_oracle_streams"]),
-        ("Verify external numpy/sklearn oracle (<1e-5)", [sys.executable, "scripts/verify_external_oracle.py"]),
+        ("Verify external numpy/sklearn kernel & metric oracle (<1e-5)", [sys.executable, "scripts/verify_external_oracle.py"]),
         ("Generate repo symbol index (target/audit_index.md)", [sys.executable, "scripts/gen_repo_index.py"]),
     ]
 

@@ -27,6 +27,23 @@ fn set_tracking(on: bool) {
     TRACKING_THIS_THREAD.with(|c| c.set(on));
 }
 
+struct TrackGuard;
+
+impl TrackGuard {
+    #[inline]
+    fn enable() -> Self {
+        ALLOC_COUNT.store(0, Ordering::SeqCst);
+        set_tracking(true);
+        Self
+    }
+}
+
+impl Drop for TrackGuard {
+    fn drop(&mut self) {
+        set_tracking(false);
+    }
+}
+
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if TRACKING_THIS_THREAD.try_with(|c| c.get()).unwrap_or(false) {
@@ -416,14 +433,14 @@ fn test_poc7a_m3_predict_class_readonly_high_dim_zero_heap_allocations() {
 
 #[test]
 fn test_m4a_continuous_rl_zero_heap_allocations() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = EngineConfig::continuous_rl(2, 4, 4, 7011);
     let mut eng = DynamicEngine::new(cfg);
     eng.start_episode();
     let x = [0.25_f32, -0.5, 0.3, -0.1];
     let mut act = [0.0_f32; 2];
 
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    set_tracking(true);
+    let _track = TrackGuard::enable();
     for t in 0..40usize {
         let v = eng.decide_continuous_rl(&x, &mut act, true, false, true);
         assert!(v.is_finite());
@@ -433,7 +450,7 @@ fn test_m4a_continuous_rl_zero_heap_allocations() {
             eng.start_episode();
         }
     }
-    set_tracking(false);
+    drop(_track);
     let count = ALLOC_COUNT.load(Ordering::SeqCst);
     assert_eq!(
         count, 0,
@@ -443,6 +460,7 @@ fn test_m4a_continuous_rl_zero_heap_allocations() {
 
 #[test]
 fn test_m4b_kerr_overlay_and_spatial_d4_zero_heap_allocations() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // 1. SpatialD4 hot-path zero heap allocations
     let mut eng = DynamicEngine::new(EngineConfig::spatial_d4(4, 5, 7012));
     let mut grid = [0.0_f32; 25];
@@ -450,12 +468,12 @@ fn test_m4b_kerr_overlay_and_spatial_d4_zero_heap_allocations() {
         grid[i] = ((i % 7) as f32) * 0.25 - 0.5;
     }
     eng.start_episode();
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    set_tracking(true);
-    for t in 0..30usize {
-        let _ = eng.step_supervised_class(&grid, t % 4, true, true, true);
+    {
+        let _track = TrackGuard::enable();
+        for t in 0..30usize {
+            let _ = eng.step_supervised_class(&grid, t % 4, true, true, true);
+        }
     }
-    set_tracking(false);
     assert_eq!(
         ALLOC_COUNT.load(Ordering::SeqCst),
         0,
@@ -469,18 +487,18 @@ fn test_m4b_kerr_overlay_and_spatial_d4_zero_heap_allocations() {
     ov.observe_step_reward(0.0);
     let _ = ov.end_episode_with_solved(-1.0, false, true);
 
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    set_tracking(true);
-    for _ in 0..5usize {
-        ov.start_episode();
-        for _step in 0..6usize {
-            let (a, c) = ov.decide_text("gateway proxy filter m_901 webhook json parse drop", true, false, true);
-            assert!(a < 12 && c.is_finite());
-            ov.observe_step_reward(0.0);
+    {
+        let _track = TrackGuard::enable();
+        for _ in 0..5usize {
+            ov.start_episode();
+            for _step in 0..6usize {
+                let (a, c) = ov.decide_text("gateway proxy filter m_901 webhook json parse drop", true, false, true);
+                assert!(a < 12 && c.is_finite());
+                ov.observe_step_reward(0.0);
+            }
+            let _ = ov.end_episode_with_solved(1.0, true, true);
         }
-        let _ = ov.end_episode_with_solved(1.0, true, true);
     }
-    set_tracking(false);
     let count = ALLOC_COUNT.load(Ordering::SeqCst);
     assert_eq!(
         count, 0,
@@ -490,6 +508,7 @@ fn test_m4b_kerr_overlay_and_spatial_d4_zero_heap_allocations() {
 
 #[test]
 fn test_m31_m5_cortical_fixed_nostd_and_serde_zero_heap_allocations() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use micro_continual_core::fixed_point::{FixedCayleyCoreNoStd, Q39_24, FIXED_2D_SLOTS};
     use micro_continual_core::modular::config::required_floats;
     use micro_continual_core::modular::engine::StaticEngine;
@@ -505,26 +524,26 @@ fn test_m31_m5_cortical_fixed_nostd_and_serde_zero_heap_allocations() {
     let y1 = [0.25_f32];
     let mut pred1 = [0.0_f32; 1];
 
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    set_tracking(true);
-    for t in 0..24usize {
-        let _ = eng_c.step_supervised_class(&x6, t % 3, true, true, true);
-        let _ = eng_c.step_supervised_multi_reg(&x6, &y1, true, true, true, &mut pred1);
-        let _ = eng_c.decide_rl(&x6, true, false, true);
-        eng_c.observe_rl_reward(0.1, &x6, (t % 8) == 7, true);
-        if (t % 8) == 7 {
-            let _ = eng_c.end_episode_score_domain_outcome(0.8, FeedbackDomain::Reinforcement, true);
-            eng_c.start_episode();
+    {
+        let _track = TrackGuard::enable();
+        for t in 0..24usize {
+            let _ = eng_c.step_supervised_class(&x6, t % 3, true, true, true);
+            let _ = eng_c.step_supervised_multi_reg(&x6, &y1, true, true, true, &mut pred1);
+            let _ = eng_c.decide_rl(&x6, true, false, true);
+            eng_c.observe_rl_reward(0.1, &x6, (t % 8) == 7, true);
+            if (t % 8) == 7 {
+                let _ = eng_c.end_episode_score_domain_outcome(0.8, FeedbackDomain::Reinforcement, true);
+                eng_c.start_episode();
+            }
         }
     }
-    set_tracking(false);
     assert_eq!(
         ALLOC_COUNT.load(Ordering::SeqCst),
         0,
         "M3.1 regression: CorticalColumns hot path performed heap allocations!"
     );
 
-    // 2. FixedCayleyCoreNoStd construct + steps + SEU scrub (Box allocation happens before tracking; zero during construct_in_place / step)
+    // 2. FixedCayleyCoreNoStd steps + SEU scrub (Box allocation happens before tracking)
     let mut fc_box = Box::new(FixedCayleyCoreNoStd::<4, FIXED_2D_SLOTS, 3>::new(7015));
     let x4q = [
         Q39_24::from_f32_boundary(0.5),
@@ -534,18 +553,18 @@ fn test_m31_m5_cortical_fixed_nostd_and_serde_zero_heap_allocations() {
     ];
     let yq = Q39_24::from_f32_boundary(0.25);
 
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    set_tracking(true);
-    for t in 0..50usize {
-        let _ = fc_box.step_supervised_class_q(&x4q, t % 3, true);
-        let _ = fc_box.step_supervised_reg_q(&x4q, yq, true);
-        if t == 25 {
-            fc_box.inject_bit30_seu(SeuTarget::StateAndWeights { bank_idx: 0, slot_idx: 1 });
-            let scrubbed = fc_box.scrub_all_seu();
-            assert!(scrubbed > 0);
+    {
+        let _track = TrackGuard::enable();
+        for t in 0..50usize {
+            let _ = fc_box.step_supervised_class_q(&x4q, t % 3, true);
+            let _ = fc_box.step_supervised_reg_q(&x4q, yq, true);
+            if t == 25 {
+                fc_box.inject_bit30_seu(SeuTarget::StateAndWeights { bank_idx: 0, slot_idx: 1 });
+                let scrubbed = fc_box.scrub_all_seu();
+                assert!(scrubbed > 0);
+            }
         }
     }
-    set_tracking(false);
     assert_eq!(
         ALLOC_COUNT.load(Ordering::SeqCst),
         0,
@@ -566,17 +585,17 @@ fn test_m31_m5_cortical_fixed_nostd_and_serde_zero_heap_allocations() {
     let mut cap_f32_buf = vec![0u8; cap_f32_len];
     let mut cap_q14_buf = vec![0u8; cap_q14_len];
 
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    set_tracking(true);
-    let w_ckpt = s_eng.write_checkpoint_into(&mut ckpt_buf).expect("MCC6 write");
-    assert_eq!(w_ckpt, ckpt_len);
-    s_dst.load_checkpoint_in_place(&ckpt_buf).expect("MCC6 load");
-    let w_f32 = s_eng.export_bank_into(0, BankQuant::F32, &mut cap_f32_buf).expect("F32 write");
-    assert_eq!(w_f32, cap_f32_len);
-    let w_q14 = s_eng.export_bank_into(0, BankQuant::Q14, &mut cap_q14_buf).expect("Q14 write");
-    assert_eq!(w_q14, cap_q14_len);
-    s_dst.import_bank_from_slice(0, &cap_q14_buf).expect("Q14 load");
-    set_tracking(false);
+    {
+        let _track = TrackGuard::enable();
+        let w_ckpt = s_eng.write_checkpoint_into(&mut ckpt_buf).expect("MCC6 write");
+        assert_eq!(w_ckpt, ckpt_len);
+        s_dst.load_checkpoint_in_place(&ckpt_buf).expect("MCC6 load");
+        let w_f32 = s_eng.export_bank_into(0, BankQuant::F32, &mut cap_f32_buf).expect("F32 write");
+        assert_eq!(w_f32, cap_f32_len);
+        let w_q14 = s_eng.export_bank_into(0, BankQuant::Q14, &mut cap_q14_buf).expect("Q14 write");
+        assert_eq!(w_q14, cap_q14_len);
+        s_dst.import_bank_from_slice(0, &cap_q14_buf).expect("Q14 load");
+    }
     assert_eq!(
         ALLOC_COUNT.load(Ordering::SeqCst),
         0,
