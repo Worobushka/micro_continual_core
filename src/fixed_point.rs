@@ -222,8 +222,6 @@ pub fn q24_rational_p4_into(logits: &[Q8_24], out_probs: &mut [Q8_24], out_psi: 
         }
     }
     let min_z = -20 * Q24_ONE;
-    let half_q24 = Q8_24(Q24_HALF);
-    let eighth_q24 = Q8_24(Q24_ONE >> 3);
     let two_q24 = 2 * Q24_ONE;
 
     let mut sum_w: i64 = 0;
@@ -231,22 +229,21 @@ pub fn q24_rational_p4_into(logits: &[Q8_24], out_probs: &mut [Q8_24], out_psi: 
         let l = total_get_copy(logits, i, Q8_24(0)).0;
         let z_raw = l.saturating_sub(max_l);
         let z = z_raw.clamp(min_z, 0);
-        let zq = Q8_24(z);
-        let z2 = q24_mul(zq, zq);
-        let q = Q8_24(
-            Q24_ONE
-                .saturating_sub(q24_mul(half_q24, zq).0)
-                .saturating_add(q24_mul(eighth_q24, z2).0)
-                .max(Q24_HALF),
-        );
-        let q2 = q24_mul(q, q);
-        let q4 = q24_mul(q2, q2);
-        let w = total_div_i64(1i64 << 48, (q4.0 as i64).max(1), 0).clamp(0, i32::MAX as i64) as i32;
+        // Compute q(z) and q(z)^4 in widened Q24 i128 integers to avoid Q8_24(128.0) saturation
+        // creating an artificial 1/128 probability floor on suppressed logits (`Auditor A #1`).
+        let z_i = z as i128;
+        let z2_i = (z_i * z_i) >> 24;
+        let q_i = ((Q24_ONE_I64 as i128) - (z_i >> 1) + (z2_i >> 3)).max(Q24_HALF_I64 as i128);
+        let q2_i = (q_i * q_i) >> 24;
+        let q4_i = ((q2_i * q2_i) >> 24).max(1);
+        let q4_den = q4_i.min(i64::MAX as i128) as i64;
+        let w = total_div_i64(1i64 << 48, q4_den, 0).clamp(0, i32::MAX as i64) as i32;
         let _ = total_set(out_probs, i, Q8_24(w));
         if i < out_psi.len() {
             let psi = if z_raw > min_z {
                 let num = two_q24.saturating_sub(z);
-                total_div_i64((num as i64) << 24, (q.0 as i64).max(1), Q24_ONE_I64)
+                let q_den = q_i.clamp(1, i64::MAX as i128) as i64;
+                total_div_i64((num as i64) << 24, q_den, Q24_ONE_I64)
                     .clamp(0, i32::MAX as i64) as i32
             } else {
                 0
@@ -695,15 +692,16 @@ impl FixedCayleyCore {
             }
         }
         if train && target < self.num_actions {
+            let na_eff = self.num_actions.min(32).min(self.logits.len()).max(1);
             let mut win = 0usize;
             let mut max_l = i32::MIN;
-            for c in 0..self.num_actions {
+            for c in 0..na_eff {
                 let l = total_get_copy(&self.logits, c, Q8_24(0)).0;
                 if c == 0 || l > max_l { max_l = l; win = c; }
             }
             let mut lerrs = [Q8_24(0); 32];
             let mut sum_other: i64 = 0;
-            for c in 0..self.num_actions {
+            for c in 0..na_eff {
                 if c == win { continue; }
                 let psi = total_get_copy(&self.psis, c, Q8_24(0));
                 let pr = total_get_copy(&self.probs, c, Q8_24(0)).0;
@@ -717,7 +715,7 @@ impl FixedCayleyCore {
             if abs_sum > max_g {
                 let scale_q24 = total_div_i64(max_g << 24, abs_sum, Q24_ONE_I64);
                 let mut rescaled_sum: i64 = 0;
-                for c in 0..self.num_actions {
+                for c in 0..na_eff {
                     if c == win { continue; }
                     let ec = total_get_copy(&lerrs, c, Q8_24(0)).0 as i64;
                     let v = ((ec as i128 * scale_q24 as i128) >> 24).clamp(i32::MIN as i128, i32::MAX as i128) as i32;
@@ -737,7 +735,7 @@ impl FixedCayleyCore {
             let nlms_lr = Q8_24(total_div_i64((self.lr_ro.0 as i64) << 24, Q24_ONE_I64 + feat_sq, 0) as i32);
 
             let mut grad_u = [Q8_24(0); FIXED_2D_SLOTS * 2];
-            for c in 0..self.num_actions {
+            for c in 0..na_eff {
                 let ec = total_get_copy(&lerrs, c, Q8_24(0));
                 let step_b = q24_mul(nlms_lr, ec);
                 let old_b = total_get_copy(&self.actor_b, c, Q8_24(0));

@@ -65,6 +65,19 @@ unsafe fn slice_mut_from_raw_opt<'a, T>(ptr: *mut T, len: i32) -> Option<&'a mut
 }
 
 #[inline]
+fn raw_ranges_overlap<T>(a_ptr: *const T, a_len: usize, b_ptr: *const T, b_len: usize) -> bool {
+    if a_len == 0 || b_len == 0 || a_ptr.is_null() || b_ptr.is_null() {
+        return false;
+    }
+    let elem = core::mem::size_of::<T>().max(1);
+    let a_start = a_ptr as usize;
+    let b_start = b_ptr as usize;
+    let a_end = a_start.saturating_add(a_len.saturating_mul(elem));
+    let b_end = b_start.saturating_add(b_len.saturating_mul(elem));
+    a_start < b_end && b_start < a_end
+}
+
+#[inline]
 fn ffi_i32<F: FnOnce() -> i32>(f: F) -> i32 {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(MCC_ERR_PANIC)
 }
@@ -207,7 +220,7 @@ pub unsafe extern "C" fn mcc_step_class(
     out_conf: *mut f32,
 ) -> i32 {
     ffi_i32(|| {
-        if handle.is_null() || target_class < 0 {
+        if handle.is_null() || (has_target != 0 && target_class < 0) {
             return MCC_ERR_ARG;
         }
         let x = match unsafe { slice_from_raw_opt(x_ptr, x_len) } {
@@ -217,7 +230,7 @@ pub unsafe extern "C" fn mcc_step_class(
         let h = unsafe { &mut *(handle as *mut MccHandle) };
         let (pred, conf) = h.engine.step_supervised_class(
             x,
-            target_class as usize,
+            target_class.max(0) as usize,
             has_target != 0,
             train != 0,
             seu_guard != 0,
@@ -235,7 +248,8 @@ pub unsafe extern "C" fn mcc_step_class(
 /// Runs one online multi-output regression step.
 ///
 /// # Safety
-/// `handle` must be null or valid; `x_ptr`, `y_ptr`, and `out_pred_ptr` must be valid for their respective lengths (or null when len is 0 where permitted).
+/// `handle` must be null or valid; `x_ptr`, `y_ptr`, and `out_pred_ptr` must be valid, properly aligned,
+/// and non-overlapping (`out_pred_ptr` must not alias `x_ptr` or `y_ptr`) for their respective lengths.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mcc_step_reg(
     handle: *mut c_void,
@@ -262,19 +276,28 @@ pub unsafe extern "C" fn mcc_step_reg(
             Some(s) => s,
             None => return MCC_ERR_ARG,
         };
+        if out_pred_len > 0
+            && (raw_ranges_overlap(x_ptr, x.len(), out_pred_ptr, out_pred_len as usize)
+                || raw_ranges_overlap(y_ptr, y.len(), out_pred_ptr, out_pred_len as usize))
+        {
+            return MCC_ERR_ARG;
+        }
         let out_pred = match unsafe { slice_mut_from_raw_opt(out_pred_ptr, out_pred_len) } {
             Some(s) => s,
             None => return MCC_ERR_ARG,
         };
         let h = unsafe { &mut *(handle as *mut MccHandle) };
         let req_out = h.engine.cfg.head.reg_dim.max(1);
-        if h.out_scratch.len() < req_out {
-            return MCC_ERR_ARG;
-        }
         let pred_dst = if out_pred.is_empty() {
+            if h.out_scratch.len() < req_out {
+                h.out_scratch.resize(req_out, 0.0);
+            }
             &mut h.out_scratch[..req_out]
         } else {
-            out_pred
+            if out_pred.len() < req_out {
+                return MCC_ERR_ARG;
+            }
+            &mut out_pred[..req_out]
         };
         let loss = h.engine.step_supervised_multi_reg(
             x,
@@ -331,7 +354,7 @@ pub unsafe extern "C" fn mcc_decide_rl(
 /// Runs one continuous RL (`ContinuousActorCritic`) decision step.
 ///
 /// # Safety
-/// `handle` must be null or valid; `x_ptr` and `out_act_ptr` must be valid for `x_len` and `out_act_len` elements; `out_val` may be null or writable.
+/// `handle` must be null or valid; `x_ptr` and `out_act_ptr` must be valid, properly aligned, and non-overlapping for `x_len` and `out_act_len` elements; `out_val` may be null or writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mcc_decide_continuous_rl(
     handle: *mut c_void,
@@ -352,6 +375,9 @@ pub unsafe extern "C" fn mcc_decide_continuous_rl(
             Some(s) if !s.is_empty() => s,
             _ => return MCC_ERR_ARG,
         };
+        if out_act_len > 0 && raw_ranges_overlap(x_ptr, x.len(), out_act_ptr, out_act_len as usize) {
+            return MCC_ERR_ARG;
+        }
         let out_act = match unsafe { slice_mut_from_raw_opt(out_act_ptr, out_act_len) } {
             Some(s) if !s.is_empty() => s,
             _ => return MCC_ERR_ARG,
@@ -434,7 +460,7 @@ pub unsafe extern "C" fn mcc_memory_bytes(handle: *const c_void) -> i64 {
             return MCC_ERR_ARG as i64;
         }
         let h = unsafe { &*(handle as *const MccHandle) };
-        h.engine.memory_footprint_bytes() as i64
+        i64::try_from(h.engine.memory_footprint_bytes()).unwrap_or(i64::MAX)
     })
 }
 
@@ -449,7 +475,7 @@ pub unsafe extern "C" fn mcc_seu_faults(handle: *const c_void) -> i64 {
             return MCC_ERR_ARG as i64;
         }
         let h = unsafe { &*(handle as *const MccHandle) };
-        h.engine.total_seu_faults() as i64
+        i64::try_from(h.engine.total_seu_faults()).unwrap_or(i64::MAX)
     })
 }
 
@@ -464,7 +490,7 @@ pub unsafe extern "C" fn mcc_checkpoint_len(handle: *const c_void) -> i64 {
             return MCC_ERR_ARG as i64;
         }
         let h = unsafe { &*(handle as *const MccHandle) };
-        h.engine.checkpoint_byte_len() as i64
+        i64::try_from(h.engine.checkpoint_byte_len()).unwrap_or(i64::MAX)
     })
 }
 

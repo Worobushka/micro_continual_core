@@ -12,8 +12,8 @@
 //! - `DualActorCriticHead`: combined `Classifier` + `MultiReg`/Critic (default for universal `One-Config`).
 
 use axiom_zero::{
-    axiom_zero, sanitize_f32, total_clamp_f32, total_div_f32, total_div_unit_shifted_f32,
-    total_div_usize, total_get_copy, total_rem_usize, total_set,
+    axiom_zero, sanitize_bounded_f32, sanitize_f32, total_clamp_f32, total_div_f32,
+    total_div_unit_shifted_f32, total_div_usize, total_get_copy, total_rem_usize, total_set,
 };
 
 use crate::algebra::{inv_sqrt_select, nlms_step, rational_sat_and_deriv, rmsprop_step, scrub_slice_seu};
@@ -1519,7 +1519,7 @@ pub fn eval_continuous_cauchy_kernel_and_grads(
     };
     let sig_innov = sanitize_f32(kappa * sig_j).max(0.02);
     let mu_cond = sanitize_f32(mu + rho * sanitize_f32(prev_ou));
-    let delta = sanitize_f32(sanitize_f32(a_raw) - mu_cond);
+    let delta = sanitize_bounded_f32(sanitize_f32(a_raw) - mu_cond, 1e15);
     let sig2 = sanitize_f32(sig_innov * sig_innov);
     let d2 = sanitize_f32(delta * delta);
     let den = sanitize_f32(sig2 + d2);

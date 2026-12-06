@@ -547,6 +547,34 @@ fn read_engine_cfg(r: &mut BinReader<'_>) -> Result<EngineConfig, SerdeError> {
             probe_episodes,
         },
     };
+    if raw_in_dim == 0
+        || (kind.has_actor_linear() && num_classes == 0)
+        || (matches!(kind, HeadKind::MultiReg | HeadKind::DualActorCritic | HeadKind::ContinuousActorCritic) && reg_dim == 0)
+    {
+        return Err(SerdeError::ConfigMismatch);
+    }
+    let [ifu0, ifu1] = init_frac_u;
+    if !(delta_scale.is_finite()
+        && ifu0.is_finite()
+        && ifu1.is_finite()
+        && min_alpha_sq.is_finite()
+        && rtrl_lr.is_finite()
+        && weight_decay.is_finite()
+        && ro_lr.is_finite()
+        && critic_lr.is_finite()
+        && idbd_lr.is_finite()
+        && gamma.is_finite()
+        && trace_lambda.is_finite()
+        && entropy_beta.is_finite()
+        && proto_scale.is_finite()
+        && proto_center_beta.is_finite()
+        && proto_ema_lr.is_finite()
+        && ou_rho.is_finite()
+        && ph_delta.is_finite()
+        && ph_threshold.is_finite())
+    {
+        return Err(SerdeError::ConfigMismatch);
+    }
     if required_floats(&cfg) > MAX_ARENA_FLOATS_CAP {
         return Err(SerdeError::CapacityExceeded);
     }
@@ -567,14 +595,24 @@ fn write_input_meta(w: &mut BinWriter<'_>, m: &InputMeta) -> Result<(), SerdeErr
 
 #[axiom_zero]
 fn read_input_meta(r: &mut BinReader<'_>) -> Result<InputMeta, SerdeError> {
+    let kind = input_kind_from_u8(r.read_u8()?)?;
+    let count = r.read_u64()?;
+    let has_prev = r.read_bool()?;
+    let sketch_seed = r.read_u64()?;
+    let inv_sketch_norm = r.read_f32()?;
+    let delta_scale = r.read_f32()?;
+    let seu_faults = r.read_u64()?;
+    if !inv_sketch_norm.is_finite() || !delta_scale.is_finite() {
+        return Err(SerdeError::ConfigMismatch);
+    }
     Ok(InputMeta {
-        kind: input_kind_from_u8(r.read_u8()?)?,
-        count: r.read_u64()?,
-        has_prev: r.read_bool()?,
-        sketch_seed: r.read_u64()?,
-        inv_sketch_norm: r.read_f32()?,
-        delta_scale: r.read_f32()?,
-        seu_faults: r.read_u64()?,
+        kind,
+        count,
+        has_prev,
+        sketch_seed,
+        inv_sketch_norm,
+        delta_scale,
+        seu_faults,
     })
 }
 
@@ -635,6 +673,22 @@ fn read_bank_meta(r: &mut BinReader<'_>) -> Result<BankMeta, SerdeError> {
     let cls_steps = r.read_u64()?;
     let reg_steps = r.read_u64()?;
     let rl_steps = r.read_u64()?;
+    if !(ph.mu_bank.is_finite()
+        && ph.var_bank.is_finite()
+        && ph.cov1_bank.is_finite()
+        && ph.prev_err.is_finite()
+        && ph.cusum.is_finite()
+        && ph.delta.is_finite()
+        && ph.threshold.is_finite()
+        && ret_ema.is_finite()
+        && td_var_ema.is_finite()
+        && lyap_err_ema.is_finite()
+        && lk0.is_finite()
+        && lk1.is_finite()
+        && lk2.is_finite())
+    {
+        return Err(SerdeError::ConfigMismatch);
+    }
     Ok(BankMeta {
         ph,
         ret_ema,
@@ -813,6 +867,9 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         if nb == 0 || nb > MAX_BANKS_CAP || nb != loaded_cfg.regime.sanitized_banks() {
             return Err(SerdeError::ConfigMismatch);
         }
+        if !(probe_score_sum.is_finite() && last_surp.is_finite()) {
+            return Err(SerdeError::ConfigMismatch);
+        }
         let bank_meta_start = r.pos;
         for _ in 0..nb {
             let _ = read_bank_meta(&mut r)?;
@@ -823,6 +880,9 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         let last_action = r.read_u32()? as usize;
         let last_critic_val = r.read_f32()?;
         let pending_reward = r.read_f32()?;
+        if !(last_critic_val.is_finite() && pending_reward.is_finite()) {
+            return Err(SerdeError::ConfigMismatch);
+        }
         let has_pending_step = r.read_bool()?;
         let has_pending_reward = r.read_bool()?;
 
@@ -849,7 +909,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         self.regime.probe_eps_left = probe_eps_left;
         self.regime.probe_score_sum = probe_score_sum;
         self.regime.probe_score_cnt = probe_score_cnt;
-        self.regime.probe_origin_slot = probe_origin_slot;
+        self.regime.probe_origin_slot = probe_origin_slot.min(nb - 1);
         self.regime.last_surp = last_surp;
         self.regime.last_domain = last_domain;
 
@@ -863,7 +923,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
 
         self.rng = rng;
         self.seu_faults_scrubbed = seu_faults_scrubbed;
-        self.last_action = last_action;
+        self.last_action = last_action.min(loaded_cfg.head.sanitized_action_dim().saturating_sub(1));
         self.last_critic_val = last_critic_val;
         self.pending_reward = pending_reward;
         self.has_pending_step = has_pending_step;
@@ -923,7 +983,10 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
             BankQuant::Q14 => {
                 let mut max_abs = 0.0_f32;
                 for &v in weights {
-                    let av = sanitize_f32(v).abs();
+                    if !v.is_finite() {
+                        return Err(SerdeError::ConfigMismatch);
+                    }
+                    let av = v.abs();
                     if av > max_abs {
                         max_abs = av;
                     }
@@ -931,7 +994,11 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
                 if max_abs <= 1.99 {
                     16384.0_f32
                 } else {
-                    total_div_f32(32767.0, max_abs, 16384.0)
+                    let s = total_div_f32(32767.0, max_abs, 16384.0);
+                    if !s.is_normal() || s <= 1e-11 {
+                        return Err(SerdeError::CapacityExceeded);
+                    }
+                    s
                 }
             }
         };
@@ -1004,7 +1071,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         if geom != expected_geom || nf != w_len {
             return Err(SerdeError::ConfigMismatch);
         }
-        if matches!(quant, BankQuant::Q14) && (!q_scale.is_finite() || q_scale <= 0.0) {
+        if matches!(quant, BankQuant::Q14) && (!q_scale.is_normal() || q_scale <= 1e-11) {
             return Err(SerdeError::ConfigMismatch);
         }
         let elem_bytes = match quant {

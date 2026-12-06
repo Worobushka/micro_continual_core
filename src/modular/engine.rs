@@ -1301,7 +1301,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
 
     /// Resets the shared optimizer scratchpad after a bank switch (preserves backbone `v_*` if `shared_backbone`).
     pub(crate) fn handle_bank_switch(&mut self, outcome: BankSwitchOutcome) {
-        if !outcome.switched {
+        if !outcome.switched && !outcome.evicted_lru {
             return;
         }
         if outcome.evicted_lru && self.cfg.head.enable_bank_blending {
@@ -2106,7 +2106,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         train: bool,
         seu_guard: bool,
     ) -> (usize, f32) {
-        if train {
+        if train && has_target {
             self.regime.set_active_domain(FeedbackDomain::Classification);
         }
         let eff_train = train && !self.regime.is_probing();
@@ -2235,7 +2235,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         seu_guard: bool,
         pred_out: &mut [f32],
     ) -> f32 {
-        if train {
+        if train && has_target {
             self.regime.set_active_domain(FeedbackDomain::Regression);
         }
         let eff_train = train && !self.regime.is_probing();

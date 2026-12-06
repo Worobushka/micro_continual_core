@@ -759,7 +759,7 @@ impl KerrEpisodicOverlay {
         let outcome = self
             .engine
             .end_episode_score_domain_outcome(score01, FeedbackDomain::Reinforcement, train);
-        if outcome.switched && outcome.evicted_lru {
+        if outcome.evicted_lru {
             if let Some(ob) = self.obs_banks.get_mut(outcome.new_bank) {
                 ob.clear();
             }
@@ -793,7 +793,8 @@ impl KerrEpisodicOverlay {
                 + self.intra_ep_fatigue.len()
                 + self.targets.len()
                 + self.ret_emas.len())
-            .saturating_mul(4)
+                .saturating_mul(4)
+            + self.ep_slots_unused.capacity().saturating_mul(core::mem::size_of::<(usize, f32)>())
     }
 }
 

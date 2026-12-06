@@ -603,7 +603,7 @@ pub fn sqrt_newton_f32(a: f32) -> f32 {
     sanitize_f32(ac * inv_sqrt_newton_f32(ac)).max(0.0)
 }
 
-/// Гейтированный Ньютон с кэшем `y_prev`: при выходе за скобку `a * y_prev^2 in [0.5, 2.5]`
+/// Гейтированный Ньютон с кэшем `y_prev`: при выходе за скобку `a * y_prev^2 in [0.85, 1.18]`
 /// мгновенно сбрасывает оценку на безопасный битовый сдвиг экспоненты.
 #[axiom_zero]
 #[inline]
@@ -614,7 +614,7 @@ pub fn inv_sqrt_newton_guarded_f32(a: f32, y_prev: f32) -> f32 {
     let ac = a.min(1e30_f32);
     if y_prev.is_finite() && y_prev > 0.0 {
         let ay2 = ac * y_prev * y_prev;
-        if ay2 >= 0.5 && ay2 <= 2.5 {
+        if (0.85..=1.18).contains(&ay2) {
             let y1 = 0.5_f32 * y_prev * (3.0_f32 - ac * y_prev * y_prev);
             let y2 = 0.5_f32 * y1 * (3.0_f32 - ac * y1 * y1);
             if y2.is_finite() && y2 > 0.0 {
