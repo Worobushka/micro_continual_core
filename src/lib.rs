@@ -3512,4 +3512,46 @@ mod tests {
             b1_re[0]
         );
     }
+
+    #[test]
+    fn test_phase0_total_clamp_q24_i32_min_and_input_z_saturation() {
+        use axiom_zero::total_clamp_f32;
+        // 1. total_clamp_f32 never panics even when lo > hi or bounds/x are NaN/Inf
+        assert_eq!(total_clamp_f32(f32::NAN, -2.0, 3.0), 0.0);
+        assert_eq!(total_clamp_f32(5.0, 3.0, -2.0), 3.0);
+        assert_eq!(total_clamp_f32(-5.0, 3.0, -2.0), -2.0);
+        assert_eq!(total_clamp_f32(f32::INFINITY, 1.0, 4.0), 4.0);
+        assert_eq!(total_clamp_f32(f32::NEG_INFINITY, f32::NAN, 2.0), 0.0);
+
+        // 2. q24_clamp(x, Q8_24(i32::MIN)) must not panic in debug mode
+        let clamped_min = crate::fixed_point::q24_clamp(
+            crate::fixed_point::Q8_24(42),
+            crate::fixed_point::Q8_24(i32::MIN),
+        );
+        assert_eq!(clamped_min.0, 42);
+        let clamped_lo = crate::fixed_point::q24_clamp(
+            crate::fixed_point::Q8_24(i32::MIN),
+            crate::fixed_point::Q8_24(i32::MIN),
+        );
+        assert_eq!(clamped_lo.0, i32::MIN + 1);
+
+        // 3. Large legitimate Z-score saturates at ±xn_lim instead of silently zeroing,
+        //    and nominal clean stream incurs 0 SEU faults while raw NaN increments telemetry!
+        let mut eng = DynamicEngine::new(EngineConfig::one_config(2, 2, 9001));
+        eng.start_episode();
+        for t in 0..40usize {
+            let x = if (t & 1) == 0 { [1.0_f32, -1.0] } else { [-1.0_f32, 1.0] };
+            let _ = eng.step_supervised_class(&x, t & 1, true, true, true);
+        }
+        assert_eq!(eng.total_seu_faults(), 0, "Nominal stream triggered false SEU!");
+
+        // Large legitimate step (25.0 -> Z > 12) must saturate to positive xn_lim, not 0.0!
+        let feat = eng.step_forward(&[25.0, -25.0], false, true);
+        assert!(feat[0] > 0.5, "Large legitimate step Z-score was zeroed instead of saturated: {}", feat[0]);
+        assert!(feat[1] < -0.5, "Large legitimate negative step Z-score was zeroed: {}", feat[1]);
+        assert_eq!(eng.total_seu_faults(), 0, "Finite step 25.0 should not count as SEU!");
+
+        let _ = eng.step_forward(&[f32::NAN, 0.0], false, true);
+        assert!(eng.total_seu_faults() >= 1, "Raw NaN input must increment SEU telemetry!");
+    }
 }
