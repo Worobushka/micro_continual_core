@@ -575,9 +575,7 @@ impl KerrEpisodicOverlay {
 
             let q_k = if vb >= 0.7 {
                 sanitize_f32(0.85 * qb + 0.15 * qo)
-            } else if qo < -0.10 && vo >= 2.0 {
-                qo
-            } else if qo > 0.12 && vo >= 1.0 {
+            } else if (qo < -0.10 && vo >= 2.0) || (qo > 0.12 && vo >= 1.0) {
                 qo
             } else {
                 qb

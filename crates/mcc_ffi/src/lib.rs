@@ -603,3 +603,90 @@ pub unsafe extern "C" fn mcc_import_bank(
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ffi_safety_boundaries_and_roundtrip() {
+        unsafe {
+            assert_eq!(mcc_abi_version(), 1);
+            assert!(mcc_engine_new_one_config(0, 4, 1).is_null());
+            assert!(mcc_engine_new_cortical(2, 0, 2, 1).is_null());
+            assert!(mcc_engine_new_continuous_rl(0, 4, 2, 1).is_null());
+            assert!(mcc_engine_new_multi_reg(0, 4, 1).is_null());
+            assert_eq!(mcc_start_episode(core::ptr::null_mut()), MCC_ERR_ARG);
+            assert_eq!(mcc_memory_bytes(core::ptr::null()), MCC_ERR_ARG as i64);
+            assert_eq!(mcc_seu_faults(core::ptr::null()), MCC_ERR_ARG as i64);
+            assert_eq!(mcc_checkpoint_len(core::ptr::null()), MCC_ERR_ARG as i64);
+            assert_eq!(mcc_bank_capsule_len(core::ptr::null(), 0, 0), MCC_ERR_ARG as i64);
+            mcc_engine_free(core::ptr::null_mut());
+
+            // 1. OneConfig classification + MCC6 save/load + corruption check
+            let h = mcc_engine_new_one_config(2, 8, 42);
+            assert!(!h.is_null());
+            assert!(mcc_memory_bytes(h) > 0 && mcc_memory_bytes(h) <= 40 * 1024);
+            assert_eq!(mcc_start_episode(h), MCC_OK);
+            let x = [0.5_f32, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5];
+            let mut pred = -1i32;
+            let mut conf = -1.0_f32;
+            assert_eq!(mcc_step_class(h, x.as_ptr(), -1, 0, 1, 1, 1, &mut pred, &mut conf), MCC_ERR_ARG);
+            assert_eq!(mcc_step_class(h, x.as_ptr(), 8, 0, 1, 1, 1, &mut pred, &mut conf), MCC_OK);
+            assert!((0..2).contains(&pred) && conf.is_finite());
+            assert_eq!(mcc_seu_faults(h), 0);
+
+            let clen = mcc_checkpoint_len(h) as usize;
+            let mut ckpt = vec![0u8; clen];
+            assert_eq!(mcc_save_checkpoint(h, ckpt.as_mut_ptr(), 4), -2); // BufferTooSmall
+            assert_eq!(mcc_save_checkpoint(h, ckpt.as_mut_ptr(), clen as i32), clen as i64);
+            ckpt[10] ^= 0x11;
+            assert_eq!(mcc_load_checkpoint(h, ckpt.as_ptr(), clen as i32), -6); // ChecksumMismatch
+            ckpt[10] ^= 0x11;
+            assert_eq!(mcc_load_checkpoint(h, ckpt.as_ptr(), clen as i32), MCC_OK);
+            mcc_engine_free(h);
+
+            // 2. Cortical MCB6 F32/Q14 export/import + invalid quant tag
+            let hc = mcc_engine_new_cortical(3, 6, 3, 77);
+            assert!(!hc.is_null());
+            assert_eq!(mcc_bank_capsule_len(hc, 0, 99), MCC_ERR_ARG as i64);
+            let qlen = mcc_bank_capsule_len(hc, 0, 1) as usize;
+            let mut cap = vec![0u8; qlen];
+            assert_eq!(mcc_export_bank(hc, 0, 1, cap.as_mut_ptr(), qlen as i32), qlen as i64);
+            assert_eq!(mcc_import_bank(hc, 0, cap.as_ptr(), qlen as i32), MCC_OK);
+            mcc_engine_free(hc);
+
+            // 3. MultiReg + Continuous RL + Discrete RL + EndEpisode
+            let hr = mcc_engine_new_multi_reg(2, 4, 11);
+            let xr = [0.2_f32, -0.3, 0.4, -0.1];
+            let yr = [0.5_f32, -0.5];
+            let mut pr = [0.0_f32; 2];
+            let mut loss = 0.0_f32;
+            assert_eq!(
+                mcc_step_reg(hr, xr.as_ptr(), 4, yr.as_ptr(), 2, 1, 1, 1, pr.as_mut_ptr(), 2, &mut loss),
+                MCC_OK
+            );
+            assert!(pr[0].is_finite() && pr[1].is_finite() && loss.is_finite());
+            mcc_engine_free(hr);
+
+            let hrl = mcc_engine_new_continuous_rl(2, 4, 2, 13);
+            let mut act = [0.0_f32; 2];
+            let mut val = 0.0_f32;
+            let mut drift = -1i32;
+            assert_eq!(
+                mcc_decide_continuous_rl(hrl, xr.as_ptr(), 4, 1, 0, 1, act.as_mut_ptr(), 2, &mut val),
+                MCC_OK
+            );
+            assert_eq!(mcc_observe_rl_reward(hrl, 0.5, xr.as_ptr(), 4, 1, 1), MCC_OK);
+            assert_eq!(mcc_end_episode(hrl, 0.8, 1, &mut drift), MCC_OK);
+            assert!(drift == 0 || drift == 1);
+            mcc_engine_free(hrl);
+
+            let hdl = mcc_engine_new_one_config(3, 4, 15);
+            let mut d_act = -1i32;
+            assert_eq!(mcc_decide_rl(hdl, xr.as_ptr(), 4, 1, 0, 1, &mut d_act, &mut val), MCC_OK);
+            assert!((0..3).contains(&d_act));
+            mcc_engine_free(hdl);
+        }
+    }
+}

@@ -487,3 +487,99 @@ fn test_m4b_kerr_overlay_and_spatial_d4_zero_heap_allocations() {
         "M4-B regression: KerrEpisodicOverlay hot path performed {count} heap allocations!"
     );
 }
+
+#[test]
+fn test_m31_m5_cortical_fixed_nostd_and_serde_zero_heap_allocations() {
+    use micro_continual_core::fixed_point::{FixedCayleyCoreNoStd, Q39_24, FIXED_2D_SLOTS};
+    use micro_continual_core::modular::config::required_floats;
+    use micro_continual_core::modular::engine::StaticEngine;
+    use micro_continual_core::modular::regime::FeedbackDomain;
+    use micro_continual_core::serde_bin::BankQuant;
+    use micro_continual_core::{FaultInjectable, SeuTarget};
+
+    // 1. CorticalColumns (M3.1) hot-path + domain outcome 0 heap allocations
+    let cfg_c = EngineConfig::cortical_columns(3, 6, 4, 7014);
+    let mut eng_c = DynamicEngine::new(cfg_c);
+    eng_c.start_episode();
+    let x6 = [0.4_f32, -0.3, 0.2, -0.1, 0.5, -0.4];
+    let y1 = [0.25_f32];
+    let mut pred1 = [0.0_f32; 1];
+
+    ALLOC_COUNT.store(0, Ordering::SeqCst);
+    set_tracking(true);
+    for t in 0..24usize {
+        let _ = eng_c.step_supervised_class(&x6, t % 3, true, true, true);
+        let _ = eng_c.step_supervised_multi_reg(&x6, &y1, true, true, true, &mut pred1);
+        let _ = eng_c.decide_rl(&x6, true, false, true);
+        eng_c.observe_rl_reward(0.1, &x6, (t % 8) == 7, true);
+        if (t % 8) == 7 {
+            let _ = eng_c.end_episode_score_domain_outcome(0.8, FeedbackDomain::Reinforcement, true);
+            eng_c.start_episode();
+        }
+    }
+    set_tracking(false);
+    assert_eq!(
+        ALLOC_COUNT.load(Ordering::SeqCst),
+        0,
+        "M3.1 regression: CorticalColumns hot path performed heap allocations!"
+    );
+
+    // 2. FixedCayleyCoreNoStd construct + steps + SEU scrub (Box allocation happens before tracking; zero during construct_in_place / step)
+    let mut fc_box = Box::new(FixedCayleyCoreNoStd::<4, FIXED_2D_SLOTS, 3>::new(7015));
+    let x4q = [
+        Q39_24::from_f32_boundary(0.5),
+        Q39_24::from_f32_boundary(-0.25),
+        Q39_24::from_f32_boundary(0.75),
+        Q39_24::from_f32_boundary(-0.5),
+    ];
+    let yq = Q39_24::from_f32_boundary(0.25);
+
+    ALLOC_COUNT.store(0, Ordering::SeqCst);
+    set_tracking(true);
+    for t in 0..50usize {
+        let _ = fc_box.step_supervised_class_q(&x4q, t % 3, true);
+        let _ = fc_box.step_supervised_reg_q(&x4q, yq, true);
+        if t == 25 {
+            fc_box.inject_bit30_seu(SeuTarget::StateAndWeights { bank_idx: 0, slot_idx: 1 });
+            let scrubbed = fc_box.scrub_all_seu();
+            assert!(scrubbed > 0);
+        }
+    }
+    set_tracking(false);
+    assert_eq!(
+        ALLOC_COUNT.load(Ordering::SeqCst),
+        0,
+        "M5 regression: FixedCayleyCoreNoStd performed heap allocations!"
+    );
+
+    // 3. StaticEngine slice MCC6 & MCB6 serialization 0 heap allocations
+    let cfg_s = EngineConfig::cortical_columns(3, 6, 3, 7016);
+    assert!(required_floats(&cfg_s) <= 24_576);
+    let mut s_eng = StaticEngine::<24_576, 3>::try_new(cfg_s).expect("fits");
+    let mut s_dst = StaticEngine::<24_576, 3>::try_new(cfg_s).expect("fits");
+    s_eng.start_episode();
+    let _ = s_eng.step_supervised_class(&x6, 1, true, true, true);
+    let ckpt_len = s_eng.checkpoint_byte_len();
+    let cap_f32_len = s_eng.bank_capsule_byte_len(0, BankQuant::F32);
+    let cap_q14_len = s_eng.bank_capsule_byte_len(0, BankQuant::Q14);
+    let mut ckpt_buf = vec![0u8; ckpt_len];
+    let mut cap_f32_buf = vec![0u8; cap_f32_len];
+    let mut cap_q14_buf = vec![0u8; cap_q14_len];
+
+    ALLOC_COUNT.store(0, Ordering::SeqCst);
+    set_tracking(true);
+    let w_ckpt = s_eng.write_checkpoint_into(&mut ckpt_buf).expect("MCC6 write");
+    assert_eq!(w_ckpt, ckpt_len);
+    s_dst.load_checkpoint_in_place(&ckpt_buf).expect("MCC6 load");
+    let w_f32 = s_eng.export_bank_into(0, BankQuant::F32, &mut cap_f32_buf).expect("F32 write");
+    assert_eq!(w_f32, cap_f32_len);
+    let w_q14 = s_eng.export_bank_into(0, BankQuant::Q14, &mut cap_q14_buf).expect("Q14 write");
+    assert_eq!(w_q14, cap_q14_len);
+    s_dst.import_bank_from_slice(0, &cap_q14_buf).expect("Q14 load");
+    set_tracking(false);
+    assert_eq!(
+        ALLOC_COUNT.load(Ordering::SeqCst),
+        0,
+        "M5 regression: MCC6/MCB6 slice serde performed heap allocations!"
+    );
+}

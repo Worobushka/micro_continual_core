@@ -3761,8 +3761,8 @@ mod tests {
                 grid[r * s + c] = 0.35 * (r as f32) - 0.55 * (c as f32) + 0.17 * ((r * r + c) as f32);
             }
         }
-        grid[0 * s + 1] = 3.1;
-        grid[1 * s + 4] = -2.4;
+        grid[1] = 3.1;
+        grid[s + 4] = -2.4;
         grid[4 * s + 2] = 1.9;
 
         let transform = |op: usize| -> [f32; 25] {
@@ -3953,7 +3953,7 @@ mod tests {
         let cfg = EngineConfig::cortical_columns(3, 6, 3, 77);
         let req_f = required_floats(&cfg);
         assert!(req_f <= 24_576, "unexpected req_f={req_f}");
-        let mut s_eng = StaticEngine::<24_576, 3>::try_new(cfg.clone()).expect("StaticEngine fits");
+        let mut s_eng = StaticEngine::<24_576, 3>::try_new(cfg).expect("StaticEngine fits");
         let mut s_clone = StaticEngine::<24_576, 3>::try_new(cfg).expect("StaticEngine clone fits");
         s_eng.start_episode();
         s_clone.start_episode();

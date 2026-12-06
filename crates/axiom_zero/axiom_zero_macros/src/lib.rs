@@ -26,17 +26,17 @@ impl AxiomZeroVisitor {
                 if ident == "test" {
                     return true;
                 }
-                if ident == "cfg" {
-                    if let Meta::List(list) = &attr.meta {
-                        let raw: String = list
-                            .tokens
-                            .to_string()
-                            .chars()
-                            .filter(|c| !c.is_whitespace())
-                            .collect();
-                        if raw == "test" {
-                            return true;
-                        }
+                if ident == "cfg"
+                    && let Meta::List(list) = &attr.meta
+                {
+                    let raw: String = list
+                        .tokens
+                        .to_string()
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .collect();
+                    if raw == "test" {
+                        return true;
                     }
                 }
             }

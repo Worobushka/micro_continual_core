@@ -91,7 +91,7 @@ pub fn powerlaw_beta_and_deriv(u: f32, exact: bool) -> (f32, f32) {
 #[inline]
 pub fn powerlaw_q_and_deriv(beta: f32) -> (f32, f32) {
     const LN4: f32 = 1.386_294_4_f32;
-    const HALF_LN4: f32 = 0.693_147_2_f32;
+    const HALF_LN4: f32 = core::f32::consts::LN_2;
     let b = sanitize_f32(beta).clamp(0.0, 1.5);
     let h = sanitize_f32(HALF_LN4 * b);
     let h2 = sanitize_f32(h * h);

@@ -1217,22 +1217,22 @@ impl<const IN: usize, const SLOTS: usize, const ACT: usize> FixedCayleyCoreNoStd
                 Q8_24(32 * Q24_ONE),
             );
 
-            if update_traces {
-                if let Some(s_row) = self.s_inw.get_mut(k) {
-                    for j in 0..IN {
-                        let xj = total_get_copy(&self.x_norm, j, Q8_24(0));
-                        if let Some(pair) = s_row.get_mut(j) {
-                            let [p0, p1] = *pair;
-                            let n0 = q24_clamp(
-                                Q8_24(q24_mul(lc, p0).0.saturating_sub(q24_mul(ls, p1).0).saturating_add(xj.0)),
-                                Q8_24(32 * Q24_ONE),
-                            );
-                            let n1 = q24_clamp(
-                                Q8_24(q24_mul(ls, p0).0.saturating_add(q24_mul(lc, p1).0)),
-                                Q8_24(32 * Q24_ONE),
-                            );
-                            *pair = [n0, n1];
-                        }
+            if update_traces
+                && let Some(s_row) = self.s_inw.get_mut(k)
+            {
+                for j in 0..IN {
+                    let xj = total_get_copy(&self.x_norm, j, Q8_24(0));
+                    if let Some(pair) = s_row.get_mut(j) {
+                        let [p0, p1] = *pair;
+                        let n0 = q24_clamp(
+                            Q8_24(q24_mul(lc, p0).0.saturating_sub(q24_mul(ls, p1).0).saturating_add(xj.0)),
+                            Q8_24(32 * Q24_ONE),
+                        );
+                        let n1 = q24_clamp(
+                            Q8_24(q24_mul(ls, p0).0.saturating_add(q24_mul(lc, p1).0)),
+                            Q8_24(32 * Q24_ONE),
+                        );
+                        *pair = [n0, n1];
                     }
                 }
             }
@@ -1481,10 +1481,8 @@ impl<const IN: usize, const SLOTS: usize, const ACT: usize> crate::modular::Faul
         match target {
             crate::modular::SeuTarget::State { slot_idx } => {
                 let idx = slot_idx.min(SLOTS.saturating_sub(1));
-                if let Some(p) = self.b_state.get_mut(idx) {
-                    if let Some(p0) = p.get_mut(0) {
-                        flip_q(p0);
-                    }
+                if let Some(p0) = self.b_state.get_mut(idx).and_then(|p| p.get_mut(0)) {
+                    flip_q(p0);
                 }
             }
             crate::modular::SeuTarget::Weights { .. } => {
