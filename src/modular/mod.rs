@@ -19,6 +19,7 @@ pub mod config;
 pub mod engine;
 pub mod heads;
 pub mod input;
+pub mod kerr_overlay;
 pub mod regime;
 pub mod traits;
 
@@ -37,7 +38,8 @@ pub use engine::{
 pub use heads::{
     fill_p4_logprob_grads_masked, masked_argmax, rational_probs_p4_masked_into,
 };
-pub use input::{count_sketch_project, InputMeta, InputStageKind};
+pub use input::{count_sketch_project, spatial_d4_project, InputMeta, InputStageKind};
+pub use kerr_overlay::{CayleyBeliefState, EligibilityTraceRing, KerrEpisodicOverlay};
 pub use regime::{
     BankMeta, BankMetaStore, BankSwitchOutcome, BartlettPageHinkley, DynamicBanks, FeedbackDomain,
     RegimeController, StaticBanks,

@@ -96,6 +96,8 @@ pub struct InputConfig {
     pub proj_dim: usize,
     /// Enables `O(d_in)` deterministic 2-hash `Count-Sketch` when `proj_dim > 0 && raw_in_dim > proj_dim`.
     pub use_count_sketch: bool,
+    /// Optional 2D grid side `S >= 2` for $D_4$-equivariant `SpatialD4` projection (`0` = disabled = `0 B` overhead).
+    pub spatial_side: usize,
     /// Appends rational-compressed causal velocity channel `dx_t` (`eff_in = 2 * cond_dim`).
     pub use_delta_channel: bool,
     /// Velocity amplification before rational compression `dx / sqrt(1 + dx^2)`.
@@ -113,14 +115,21 @@ impl InputConfig {
     }
 
     #[inline]
-    pub const fn sketch_active(&self) -> bool {
-        self.use_count_sketch && self.proj_dim > 0 && self.sanitized_raw_in() > self.proj_dim
+    pub const fn spatial_active(&self) -> bool {
+        self.spatial_side >= 2 && self.sanitized_raw_in() >= self.spatial_side * self.spatial_side
     }
 
-    /// Dimensionality after optional Count-Sketch (before delta channel).
+    #[inline]
+    pub const fn sketch_active(&self) -> bool {
+        !self.spatial_active() && self.use_count_sketch && self.proj_dim > 0 && self.sanitized_raw_in() > self.proj_dim
+    }
+
+    /// Dimensionality after optional SpatialD4 or Count-Sketch (before delta channel).
     #[inline]
     pub const fn cond_dim(&self) -> usize {
-        if self.sketch_active() {
+        if self.spatial_active() {
+            16
+        } else if self.sketch_active() {
             self.proj_dim
         } else {
             self.sanitized_raw_in()
@@ -412,6 +421,7 @@ impl EngineConfig {
                 raw_in_dim: if raw_in_dim == 0 { 1 } else { raw_in_dim },
                 proj_dim: 0,
                 use_count_sketch: false,
+                spatial_side: 0,
                 use_delta_channel: true,
                 delta_scale: 2.0,
                 enable_smooth_var_norm: true,
@@ -550,6 +560,14 @@ impl EngineConfig {
         c
     }
 
+    /// Preset for 2D `side x side` spatial inputs with $D_4$-equivariant front-end projection (`16` features).
+    pub const fn spatial_d4(num_classes: usize, side: usize, seed: u64) -> Self {
+        let s = if side < 2 { 2 } else { side };
+        let mut c = Self::one_config(num_classes, s * s, seed);
+        c.input.spatial_side = s;
+        c
+    }
+
     /// Track 2 Unitary Limit (`min_alpha_sq = 0`, `lambda = 1.0`, exact 3-step Newton `inv_sqrt`).
     pub const fn unitary_limit(num_classes: usize, raw_in_dim: usize, seed: u64) -> Self {
         let mut c = Self::one_config_v050(num_classes, raw_in_dim, seed);
@@ -663,7 +681,7 @@ impl EngineConfig {
 pub const fn required_input_floats(cfg: &InputConfig) -> usize {
     let cd = cfg.cond_dim();
     let ein = cfg.eff_in_dim();
-    let sk = if cfg.sketch_active() { cd } else { 0 };
+    let sk = if cfg.sketch_active() || cfg.spatial_active() { cd } else { 0 };
     cd * 3 + ein + sk
 }
 
@@ -1043,7 +1061,7 @@ pub const fn required_floats(cfg: &EngineConfig) -> usize {
 pub const fn required_rollout_floats(cfg: &EngineConfig) -> usize {
     let cd = cfg.input.cond_dim();
     let ein = cfg.input.eff_in_dim();
-    let sk = if cfg.input.sketch_active() { cd } else { 0 };
+    let sk = if cfg.input.sketch_active() || cfg.input.spatial_active() { cd } else { 0 };
     let b0 = cfg.backbone.b0_dim();
     let b1 = cfg.backbone.b1_dim();
     let b2 = cfg.backbone.b2_dim();

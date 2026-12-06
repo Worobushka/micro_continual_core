@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 CORE_FILES = (
     "src/algebra.rs",
+    "src/env_hard_pomdp.rs",
     "src/fixed_point.rs",
     "src/fractional_od.rs",
     "src/math.rs",
@@ -21,6 +22,7 @@ CORE_FILES = (
     "src/modular/input.rs",
     "src/modular/backbone.rs",
     "src/modular/heads.rs",
+    "src/modular/kerr_overlay.rs",
     "src/modular/regime.rs",
     "src/modular/engine.rs",
 )

@@ -1053,7 +1053,7 @@ impl<'a> RolloutViewsMut<'a> {
     #[inline]
     fn carve(cur: &mut ArenaCursorMut<'a>, cfg: &EngineConfig) -> Self {
         let cd = cfg.input.cond_dim();
-        let sk = if cfg.input.sketch_active() { cd } else { 0 };
+        let sk = if cfg.input.sketch_active() || cfg.input.spatial_active() { cd } else { 0 };
         let ein = cfg.input.eff_in_dim();
         let b0_s = cfg.backbone.active_b0_slots();
         let n1 = cfg.backbone.n_b1_2d;
@@ -2676,6 +2676,20 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         let outcome = self.regime.end_episode_score(&self.cfg.regime, score_01, train);
         self.handle_bank_switch(outcome);
         outcome.drift_detected
+    }
+
+    /// Domain-aware end-of-episode update returning the full `BankSwitchOutcome` (for overlay sync).
+    pub fn end_episode_score_domain_outcome(
+        &mut self,
+        score_01: f32,
+        domain: FeedbackDomain,
+        train: bool,
+    ) -> BankSwitchOutcome {
+        let outcome = self
+            .regime
+            .end_episode_score_domain(&self.cfg.regime, score_01, domain, train);
+        self.handle_bank_switch(outcome);
+        outcome
     }
 }
 

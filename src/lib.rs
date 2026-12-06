@@ -12,6 +12,7 @@
 //! - `memory`: Rational Kerr episodic memory primitives (reserved for M4 `KerrEpisodicOverlay`).
 
 pub mod algebra;
+pub mod env_hard_pomdp;
 pub mod fixed_point;
 pub mod fractional_od;
 pub mod math;
@@ -3739,6 +3740,161 @@ mod tests {
         assert!(eng.total_seu_faults() > 0, "Bit-30 SEU must be detected and scrubbed");
         for &v in eng.arena.as_slice() {
             assert!(v.is_finite(), "Surviving NaN/Inf after SEU scrub!");
+        }
+    }
+
+    #[test]
+    fn test_m4b_spatial_d4_exact_dihedral_invariance_and_covariance() {
+        use crate::modular::input::spatial_d4_project;
+
+        // Asymmetric 5x5 grid so all 8 dihedral elements produce distinct arrays
+        let s = 5usize;
+        let mut grid = [0.0_f32; 25];
+        for r in 0..s {
+            for c in 0..s {
+                grid[r * s + c] = 0.35 * (r as f32) - 0.55 * (c as f32) + 0.17 * ((r * r + c) as f32);
+            }
+        }
+        grid[0 * s + 1] = 3.1;
+        grid[1 * s + 4] = -2.4;
+        grid[4 * s + 2] = 1.9;
+
+        let transform = |op: usize| -> [f32; 25] {
+            let mut out = [0.0_f32; 25];
+            for r in 0..s {
+                for c in 0..s {
+                    let (sr, sc) = match op {
+                        0 => (r, c),                   // Identity
+                        1 => (s - 1 - c, r),           // Rot90
+                        2 => (s - 1 - r, s - 1 - c),   // Rot180
+                        3 => (c, s - 1 - r),           // Rot270
+                        4 => (r, s - 1 - c),           // FlipH (u -> -u, v -> v)
+                        5 => (s - 1 - r, c),           // FlipV (u -> u, v -> -v)
+                        6 => (c, r),                   // Transpose (u <-> v)
+                        _ => (s - 1 - c, s - 1 - r),   // Anti-Transpose
+                    };
+                    out[r * s + c] = grid[sr * s + sc];
+                }
+            }
+            out
+        };
+
+        let mut base = [0.0_f32; 16];
+        let f0 = spatial_d4_project(&grid, s, &mut base);
+        assert_eq!(f0, 0);
+
+        for op in 1..8usize {
+            let g_op = transform(op);
+            let mut feat = [0.0_f32; 16];
+            let f_op = spatial_d4_project(&g_op, s, &mut feat);
+            assert_eq!(f_op, 0);
+            for ch in 0..8usize {
+                assert!(
+                    (feat[ch] - base[ch]).abs() < 1e-5,
+                    "SpatialD4 invariant ch {ch} broke under op {op}: {} vs {}",
+                    feat[ch],
+                    base[ch]
+                );
+            }
+        }
+
+        // FlipH (op=4): u -> -u negates ch[8], ch[11], ch[12], ch[14], preserves ch[9], ch[10], ch[13], ch[15]
+        let mut fliph = [0.0_f32; 16];
+        let _ = spatial_d4_project(&transform(4), s, &mut fliph);
+        assert!((fliph[8] + base[8]).abs() < 1e-5);
+        assert!((fliph[9] - base[9]).abs() < 1e-5);
+        assert!((fliph[10] - base[10]).abs() < 1e-5);
+        assert!((fliph[11] + base[11]).abs() < 1e-5);
+        assert!((fliph[12] + base[12]).abs() < 1e-5);
+        assert!((fliph[13] - base[13]).abs() < 1e-5);
+        assert!((fliph[14] + base[14]).abs() < 1e-5);
+        assert!((fliph[15] - base[15]).abs() < 1e-5);
+
+        // Transpose (op=6): u <-> v swaps (8,9), (12,13), (14,15), negates ch[10], preserves ch[11]
+        let mut transp = [0.0_f32; 16];
+        let _ = spatial_d4_project(&transform(6), s, &mut transp);
+        assert!((transp[8] - base[9]).abs() < 1e-5);
+        assert!((transp[9] - base[8]).abs() < 1e-5);
+        assert!((transp[10] + base[10]).abs() < 1e-5);
+        assert!((transp[11] - base[11]).abs() < 1e-5);
+        assert!((transp[12] - base[13]).abs() < 1e-5);
+        assert!((transp[13] - base[12]).abs() < 1e-5);
+        assert!((transp[14] - base[15]).abs() < 1e-5);
+        assert!((transp[15] - base[14]).abs() < 1e-5);
+
+        // End-to-end EngineConfig::spatial_d4 arena & NaN telemetry check + OneConfig unchanged bytes check
+        let mut eng = DynamicEngine::new(EngineConfig::spatial_d4(3, s, 9301));
+        let (c, e, ok) = eng.verify_arena_layout();
+        assert!(ok && c == e);
+        eng.start_episode();
+        let _ = eng.step_supervised_class(&grid, 1, true, true, true);
+        assert_eq!(eng.total_seu_faults(), 0);
+        let mut bad_grid = grid;
+        bad_grid[11] = f32::NAN;
+        let _ = eng.step_supervised_class(&bad_grid, 1, true, true, false);
+        assert!(eng.total_seu_faults() >= 1);
+    }
+
+    #[test]
+    fn test_m4b_kerr_episodic_overlay_seu_and_lru_sync() {
+        use crate::modular::regime::BankMetaStore;
+        use crate::modular::{FaultInjectable, KerrEpisodicOverlay, SeuTarget, XRayTelemetry};
+
+        let mut ov = KerrEpisodicOverlay::new(12, 3, 9401);
+        ov.start_episode();
+        let (a0, _) = ov.decide_text("block storage driver disk array blk stall", true, false, true);
+        assert!(a0 < 12);
+        ov.observe_step_reward(0.0);
+        let (a1, _) = ov.decide_text("hotfix ready repair staged run verify suite", true, false, true);
+        assert!(a1 < 12);
+        ov.observe_step_reward(1.0);
+        let _ = ov.end_episode_with_solved(1.0, true, true);
+        assert!(ov.belief_banks[0].active_count > 0);
+        assert_eq!(FaultInjectable::total_seu_faults(&ov), 0, "Nominal Kerr overlay triggered false SEU");
+
+        // Trigger LRU eviction of Bank 0 after populating Banks 0, 1, 2
+        for b in 0..3usize {
+            ov.engine.set_active_bank(b);
+            ov.start_episode();
+            let _ = ov.decide_text("posix capability gate clue perm denied", true, false, false);
+            ov.observe_step_reward(1.0);
+            let _ = ov.end_episode_with_solved(1.0, true, true);
+            if let Some(m) = ov.engine.regime.banks.as_mut_slice().get_mut(b) {
+                m.age_eps = 30;
+                m.cooldown_until = 0;
+                m.last_used_ep = b * 5;
+            }
+        }
+        assert!(ov.belief_banks[0].active_count > 0);
+        ov.engine.set_active_bank(2);
+        ov.engine.regime.total_episodes = 40;
+        if let Some(m2) = ov.engine.regime.banks.as_mut_slice().get_mut(2) {
+            m2.ph.episodes_seen = 30;
+            m2.ph.mu_bank = 0.9;
+            m2.ph.cusum = m2.ph.threshold;
+        }
+        // Exhaust probe on best-matching bank or force cooldown so LRU evicts Bank 0
+        for b in 0..2usize {
+            if let Some(mb) = ov.engine.regime.banks.as_mut_slice().get_mut(b) {
+                mb.cooldown_until = 999;
+            }
+        }
+        ov.start_episode();
+        let _ = ov.decide_text("gateway proxy filter webhook json parse drop", true, false, false);
+        ov.observe_step_reward(-1.0);
+        let _ = ov.end_episode_with_solved(-1.0, false, true);
+        assert_eq!(ov.engine.regime.active_idx(), 0, "Expected LRU eviction back to oldest Bank 0");
+        assert_eq!(ov.belief_banks[0].active_count, 0, "LRU eviction did not clear evicted belief KerrBank!");
+        assert_eq!(ov.obs_banks[0].active_count, 0, "LRU eviction did not clear evicted obs KerrBank!");
+
+        // Bit-30 SEU injection + recovery
+        ov.inject_bit30_seu(SeuTarget::StateAndWeights { bank_idx: 0, slot_idx: 0 });
+        let scrubbed = ov.scrub_all_seu();
+        assert!(scrubbed > 0);
+        let snap = ov.xray_snapshot();
+        assert!(snap.memory_bytes > 0 && snap.seu_faults_total >= scrubbed);
+        for &v in ov.engine.arena.as_slice().iter().chain(ov.belief.state.iter()) {
+            assert!(v.is_finite());
         }
     }
 }

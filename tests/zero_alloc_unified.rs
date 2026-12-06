@@ -440,3 +440,50 @@ fn test_m4a_continuous_rl_zero_heap_allocations() {
         "M4-A regression: ContinuousActorCritic hot path performed {count} heap allocations!"
     );
 }
+
+#[test]
+fn test_m4b_kerr_overlay_and_spatial_d4_zero_heap_allocations() {
+    // 1. SpatialD4 hot-path zero heap allocations
+    let mut eng = DynamicEngine::new(EngineConfig::spatial_d4(4, 5, 7012));
+    let mut grid = [0.0_f32; 25];
+    for i in 0..25usize {
+        grid[i] = ((i % 7) as f32) * 0.25 - 0.5;
+    }
+    eng.start_episode();
+    ALLOC_COUNT.store(0, Ordering::SeqCst);
+    set_tracking(true);
+    for t in 0..30usize {
+        let _ = eng.step_supervised_class(&grid, t % 4, true, true, true);
+    }
+    set_tracking(false);
+    assert_eq!(
+        ALLOC_COUNT.load(Ordering::SeqCst),
+        0,
+        "M4-B regression: SpatialD4 step allocated on heap!"
+    );
+
+    // 2. KerrEpisodicOverlay hot-path zero heap allocations
+    let mut ov = micro_continual_core::modular::KerrEpisodicOverlay::new(12, 4, 7013);
+    ov.start_episode();
+    let _ = ov.decide_text("block storage driver xtag disk array blk stall", true, false, true);
+    ov.observe_step_reward(0.0);
+    let _ = ov.end_episode_with_solved(-1.0, false, true);
+
+    ALLOC_COUNT.store(0, Ordering::SeqCst);
+    set_tracking(true);
+    for _ in 0..5usize {
+        ov.start_episode();
+        for _step in 0..6usize {
+            let (a, c) = ov.decide_text("gateway proxy filter m_901 webhook json parse drop", true, false, true);
+            assert!(a < 12 && c.is_finite());
+            ov.observe_step_reward(0.0);
+        }
+        let _ = ov.end_episode_with_solved(1.0, true, true);
+    }
+    set_tracking(false);
+    let count = ALLOC_COUNT.load(Ordering::SeqCst);
+    assert_eq!(
+        count, 0,
+        "M4-B regression: KerrEpisodicOverlay hot path performed {count} heap allocations!"
+    );
+}
