@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! # Axiom-Zero (`axiom_zero`)
@@ -247,8 +248,8 @@
 
 pub use axiom_zero_macros::axiom_zero;
 
-use std::fmt::Debug;
-use std::num::NonZeroUsize;
+use core::fmt::Debug;
+use core::num::NonZeroUsize;
 
 /// Internal primitive arithmetic kernels.
 ///
@@ -673,6 +674,7 @@ pub trait Absorb<Target> {
 /// Encapsulates state transitions as a closed cyclical phase orbit guaranteed non-empty by
 /// construction (`head` + `tail`), ensuring `period >= 1` (`NonZeroUsize`) without `assert!`,
 /// unchecked slice indexing, or raw modulo `%`.
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attractor<S> {
     head: S,
@@ -681,6 +683,7 @@ pub struct Attractor<S> {
     period: NonZeroUsize,
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 impl<S> Attractor<S> {
     /// Initializes an attractor with a guaranteed non-empty limit-cycle orbit (`head :: tail`).
@@ -795,7 +798,7 @@ impl<S> Attractor<S> {
 }
 
 /// Relational Identity Operator measuring equality (`= 0`) vs distinction (`≠ 0`).
-pub struct RelationalIdentity<T>(std::marker::PhantomData<T>);
+pub struct RelationalIdentity<T>(core::marker::PhantomData<T>);
 
 #[axiom_zero]
 impl<T: PartialEq> RelationalIdentity<T> {
@@ -827,6 +830,7 @@ mod tests {
         assert_eq!(Presence::from_option(None, 7), Presence::Boundary(7));
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn test_attractor_homeostasis_and_nonempty_orbit() {
         let mut attractor = Attractor::new("PHASE_A", vec!["PHASE_B", "PHASE_C"]);

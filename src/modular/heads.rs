@@ -687,6 +687,7 @@ impl<'a> BankWeightsRef<'a> {
     }
 
     /// Exports `ProtoMetricHead` unit prototypes quantized to `Q1.14` (`i16`, 2× memory reduction).
+    #[cfg(feature = "std")]
     pub fn export_proto_q14(&self) -> Vec<i16> {
         let mut out = Vec::with_capacity(self.proto.len());
         for &v in self.proto.iter() {

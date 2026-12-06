@@ -19,6 +19,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcc_ffi"
+version = "0.6.0"
+dependencies = [
+ "micro_continual_core",
+]
+
+[[package]]
 name = "micro_continual_core"
 version = "0.6.0"
 dependencies = [

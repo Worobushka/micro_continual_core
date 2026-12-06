@@ -10,5 +10,10 @@ keywords = ["totality", "no-panic", "fault-tolerance", "homeostasis", "crdt"]
 categories = ["development-tools", "rust-patterns", "asynchronous"]
 repository = "https://github.com/Worobushka/axiom-zero"
 
+[features]
+default = ["std"]
+std = []
+strict_deterministic = []
+
 [dependencies]
 axiom_zero_macros = { path = "axiom_zero_macros", version = "0.1.0" }

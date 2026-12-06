@@ -8,11 +8,14 @@
 //! - Универсальный энкодер: &[f32] -> непрерывные логарифмические спиноры su(2)
 //!   и лёгкий &str энкодер (1024 слота в i8 = 96 KB + структурные секторы).
 
+#[cfg(feature = "std")]
 use std::collections::HashMap;
 
+#[cfg(feature = "std")]
+use axiom_zero::{sanitize_bounded_f32, total_div_usize, total_rem_usize};
 use axiom_zero::{
-    axiom_zero, sanitize_bounded_f32, sanitize_f32, total_clamp_f32, total_div_f32,
-    total_div_unit_shifted_f32, total_div_usize, total_get_copy, total_rem_usize, total_set,
+    axiom_zero, sanitize_f32, total_clamp_f32, total_div_f32, total_div_unit_shifted_f32,
+    total_get_copy, total_set,
 };
 
 #[cfg(all(target_arch = "x86_64", not(feature = "strict_deterministic")))]
@@ -164,7 +167,7 @@ pub fn fnv1a_bytes(bytes: &[u8], seed: u64) -> u64 {
 #[axiom_zero]
 #[inline]
 pub fn fast_dot(a: &[f32], b: &[f32]) -> f32 {
-    #[cfg(all(target_arch = "x86_64", not(feature = "strict_deterministic")))]
+    #[cfg(all(feature = "std", target_arch = "x86_64", not(feature = "strict_deterministic")))]
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             let v = unsafe { simd_x86::dot_avx2_fma(a, b) };
@@ -182,7 +185,7 @@ pub fn fast_dot(a: &[f32], b: &[f32]) -> f32 {
 /// preserves full SIMD throughput while faithfully propagating `NaN`/`Inf` when SEU guards are OFF).
 #[inline]
 pub fn fast_dot_raw(a: &[f32], b: &[f32]) -> f32 {
-    #[cfg(all(target_arch = "x86_64", not(feature = "strict_deterministic")))]
+    #[cfg(all(feature = "std", target_arch = "x86_64", not(feature = "strict_deterministic")))]
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             return unsafe { simd_x86::dot_avx2_fma(a, b) };
@@ -202,7 +205,7 @@ pub fn fast_saxpy(dst: &mut [f32], src: &[f32], scale: f32) {
     if s == 0.0 {
         return;
     }
-    #[cfg(all(target_arch = "x86_64", not(feature = "strict_deterministic")))]
+    #[cfg(all(feature = "std", target_arch = "x86_64", not(feature = "strict_deterministic")))]
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             unsafe { simd_x86::saxpy_avx2_fma(dst, src, s) };
@@ -218,7 +221,7 @@ pub fn fast_saxpy(dst: &mut [f32], src: &[f32], scale: f32) {
 #[inline]
 pub fn fast_scale(dst: &mut [f32], scale: f32) {
     let s = sanitize_f32(scale);
-    #[cfg(all(target_arch = "x86_64", not(feature = "strict_deterministic")))]
+    #[cfg(all(feature = "std", target_arch = "x86_64", not(feature = "strict_deterministic")))]
     {
         if std::is_x86_feature_detected!("avx2") {
             unsafe { simd_x86::scale_avx2(dst, s) };
@@ -511,7 +514,17 @@ pub fn rational_pos_and_deriv(z: f32) -> (f32, f32) {
 #[inline]
 pub fn rational_circle_wave(angle: f32) -> (f32, f32) {
     let t = sanitize_f32(angle).clamp(-1e4, 1e4) * 0.25;
-    let u = sanitize_f32(t - 2.0 * (t * 0.5).round());
+    let y = sanitize_f32(t * 0.5);
+    let yi = (y as i32) as f32;
+    let yf = y - yi;
+    let y_round = if yf >= 0.5 {
+        yi + 1.0
+    } else if yf <= -0.5 {
+        yi - 1.0
+    } else {
+        yi
+    };
+    let u = sanitize_f32(t - 2.0 * y_round);
     let u2 = sanitize_f32(u * u);
     let s1 = total_div_unit_shifted_f32(2.0 * u, u2);
     let c1 = total_div_unit_shifted_f32(1.0 - u2, u2);
@@ -832,6 +845,7 @@ pub fn parse_numeric_token(token: &str) -> (bool, f32) {
 }
 
 /// Извлекает чистые токены (без какого-либо test-specific удаления цифр!).
+#[cfg(feature = "std")]
 #[axiom_zero]
 pub fn extract_tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -854,6 +868,7 @@ pub fn extract_tokens(text: &str) -> Vec<String> {
 /// Компактный двухподпучковый спинорный энкодер (< 180 KB в замороженном i8 виде):
 /// - Принимает универсально как `&[f32]` (через многомасштабные su(2) спиноры), так и `&str`.
 /// - Поддерживает self-supervised Cloze-адаптацию для переноса синонимов (UnseenHoldout).
+#[cfg(feature = "std")]
 #[derive(Clone)]
 pub struct SpinorEncoder {
     pub half_sectors: usize,
@@ -872,6 +887,7 @@ pub struct SpinorEncoder {
     pub total_docs: u64,
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 impl SpinorEncoder {
     /// По умолчанию: `half_sectors = 32` -> `dim = 192` (`96D` sem + `96D` struct),

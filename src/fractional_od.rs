@@ -23,13 +23,17 @@
 //!      unseen-channel parity protection, and hyperplane-saddle escape).
 //! - Implements `FaultInjectable`, `XRayTelemetry`, `Q1.14` export, and 0 heap allocations on hot paths.
 
+#[cfg(feature = "std")]
+use axiom_zero::{sanitize_bounded_f32, total_rem_usize};
 use axiom_zero::{
-    axiom_zero, sanitize_bounded_f32, sanitize_f32, total_div_f32, total_div_unit_shifted_f32,
-    total_get_copy, total_rem_usize, total_set,
+    axiom_zero, sanitize_f32, total_div_f32, total_div_unit_shifted_f32, total_get_copy, total_set,
 };
 
+#[cfg(feature = "std")]
 use crate::algebra::{fill_p4_logprob_grads, scrub_slice_seu};
-use crate::math::{inv_sqrt_newton_2step_f32, inv_sqrt_newton_f32, rational_probs_p4_into, splitmix64};
+#[cfg(feature = "std")]
+use crate::math::{rational_probs_p4_into, splitmix64};
+use crate::math::{inv_sqrt_newton_2step_f32, inv_sqrt_newton_f32};
 
 pub const FRAC_D_MAX: usize = 6;
 pub const FRAC_STATE_DIM: usize = 7; // 6 spatial axes + 1 fixed parity axis
@@ -255,6 +259,7 @@ pub fn cascade_backprop(
 }
 
 /// Rational parity rotation `R(p)^2` in `(v_h, PARITY_AXIS)`.
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline(always)]
 fn parity_rot_params(p: f32) -> (f32, f32, f32) {
@@ -448,6 +453,7 @@ pub fn quat_rot3_deriv(q: [f32; 4], dq: [f32; 4], u: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline(always)]
 fn dot7_plain(a: &[f32; FRAC_STATE_DIM], b: &[f32; FRAC_STATE_DIM]) -> f32 {
@@ -456,12 +462,14 @@ fn dot7_plain(a: &[f32; FRAC_STATE_DIM], b: &[f32; FRAC_STATE_DIM]) -> f32 {
     sanitize_f32(a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3 + a4 * b4 + a5 * b5 + ap * bp)
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline(always)]
 fn norm7_sq(v: &[f32; FRAC_STATE_DIM]) -> f32 {
     dot7_plain(v, v)
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline(always)]
 fn normalize7_nonzero(v: &mut [f32; FRAC_STATE_DIM]) {
@@ -475,6 +483,7 @@ fn normalize7_nonzero(v: &mut [f32; FRAC_STATE_DIM]) {
     }
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline(always)]
 fn init_basis_cols() -> [[f32; FRAC_STATE_DIM]; FRAC_MAX_COLS] {
@@ -488,6 +497,7 @@ fn init_basis_cols() -> [[f32; FRAC_STATE_DIM]; FRAC_MAX_COLS] {
 }
 
 /// Column readout weights `[1, 1, alpha_tilde_2, alpha_tilde_3, 1]`.
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline(always)]
 fn col_weights(axis_w: &[f32; FRAC_D_MAX]) -> [f32; FRAC_MAX_COLS] {
@@ -497,6 +507,7 @@ fn col_weights(axis_w: &[f32; FRAC_D_MAX]) -> [f32; FRAC_MAX_COLS] {
 
 /// Gated unit parity reflection vector `vh = (axis_w * hv) / sqrt(||axis_w * hv||^2 + eps)`.
 /// Returns `(vh, inv_w_norm)`. When `axis_w[q] == 0`, `vh[q] == 0` identically!
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline]
 fn gated_parity_vec(
@@ -518,6 +529,7 @@ fn gated_parity_vec(
     (vh, inv)
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline(always)]
 fn apply_unitary_parity(
@@ -568,6 +580,7 @@ pub fn spectral_participation_ratio_6x6(cov: &[[f32; FRAC_D_MAX]; FRAC_D_MAX]) -
 // Precomputed Step Operator `Q_{g,m} in SO(7)` (`step133` + `step139` + `step142`)
 // ============================================================================
 
+#[cfg(feature = "std")]
 #[derive(Clone, Copy)]
 struct FracStepOp {
     use_quat: bool,
@@ -586,6 +599,7 @@ struct FracStepOp {
     q_mat: [[f32; FRAC_STATE_DIM]; FRAC_STATE_DIM],
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline(always)]
 fn active_dim_from_weights(axis_w: &[f32; FRAC_D_MAX]) -> usize {
@@ -598,6 +612,7 @@ fn active_dim_from_weights(axis_w: &[f32; FRAC_D_MAX]) -> usize {
     d
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 impl FracStepOp {
     #[inline]
@@ -727,6 +742,7 @@ impl FracStepOp {
 }
 
 /// 7x7 identity matrix.
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline(always)]
 fn mat7_eye() -> [[f32; FRAC_STATE_DIM]; FRAC_STATE_DIM] {
@@ -742,6 +758,7 @@ fn mat7_eye() -> [[f32; FRAC_STATE_DIM]; FRAC_STATE_DIM] {
 }
 
 /// 7x7 matrix multiplication `A * B`.
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline]
 fn mat7_mul(
@@ -769,6 +786,7 @@ fn mat7_mul(
 }
 
 /// 7x7 orthogonal conjugation `Q * M * Q^T`.
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline]
 fn mat7_conj(
@@ -790,6 +808,7 @@ fn mat7_conj(
 }
 
 /// Left-multiplies `M` by `P^T` (`apply_unitary_parity` with `-s_p` on each column).
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline]
 fn mat7_left_parity_t(
@@ -816,6 +835,7 @@ fn mat7_left_parity_t(
 }
 
 /// Right-multiplies `M` by `P` (`apply_unitary_parity` with `-s_p` on each row).
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline]
 fn mat7_right_parity(
@@ -833,6 +853,7 @@ fn mat7_right_parity(
 }
 
 /// In-place Givens peel `X <- G^T * X * G` in plane `(p, q)` with `(c, s)`.
+#[cfg(feature = "std")]
 #[axiom_zero]
 #[inline]
 fn mat7_peel_givens_in_place(
@@ -871,6 +892,7 @@ fn mat7_peel_givens_in_place(
 // Main Fractional-Dimension Orthogonal RTRL Core (`FractionalOdCore`)
 // ============================================================================
 
+#[cfg(feature = "std")]
 #[derive(Clone, Debug)]
 pub struct FractionalOdCore {
     pub cfg: FractionalOdConfig,
@@ -944,6 +966,7 @@ pub struct FractionalOdCore {
     pub seu_faults_scrubbed: u64,
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 impl FractionalOdCore {
     pub fn new(
@@ -2985,6 +3008,7 @@ impl FractionalOdCore {
 // Orthogonal Static Traits: `FaultInjectable` and `XRayTelemetry`
 // ============================================================================
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 impl crate::modular::FaultInjectable for FractionalOdCore {
     fn inject_bit30_seu(&mut self, target: crate::modular::SeuTarget) {
@@ -3214,6 +3238,7 @@ impl crate::modular::FaultInjectable for FractionalOdCore {
     }
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 impl crate::modular::XRayTelemetry for FractionalOdCore {
     fn xray_snapshot(&self) -> crate::modular::XRaySnapshot {

@@ -283,11 +283,13 @@ impl<const B: usize> BankMetaStore for StaticBanks<B> {
 }
 
 /// Heap-backed bank metadata store supporting arbitrary `max_banks` (`1..1024+`).
+#[cfg(feature = "std")]
 #[derive(Clone, Debug)]
 pub struct DynamicBanks {
     banks: Vec<BankMeta>,
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 impl DynamicBanks {
     pub fn new(cfg: &RegimeConfig) -> Self {
@@ -300,6 +302,7 @@ impl DynamicBanks {
     }
 }
 
+#[cfg(feature = "std")]
 impl BankMetaStore for DynamicBanks {
     #[inline(always)]
     fn as_slice(&self) -> &[BankMeta] {

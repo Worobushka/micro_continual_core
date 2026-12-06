@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 // Copyright (c) 2026 Adrian Aleksandrovich İşmuhanov & Sofia Sidorenko
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
@@ -12,24 +13,29 @@
 //! - `memory`: Rational Kerr episodic memory primitives (reserved for M4 `KerrEpisodicOverlay`).
 
 pub mod algebra;
+#[cfg(feature = "std")]
 pub mod env_hard_pomdp;
 pub mod fixed_point;
 pub mod fractional_od;
 pub mod math;
+#[cfg(feature = "std")]
 pub mod memory;
 pub mod modular;
+pub mod serde_bin;
 
 pub use fixed_point::*;
 pub use fractional_od::*;
+#[cfg(feature = "std")]
+pub use modular::{DynamicArena, DynamicEngine, DynamicRolloutState};
 pub use modular::{
     required_floats, required_rollout_floats, ArenaEngine, AsymmetricScoreLoss, BackboneConfig,
-    BankMeta, BankSwitchOutcome, BartlettPageHinkley, CayleyEngine, CustomLoss, DynamicArena,
-    DynamicEngine, DynamicRolloutState, EngineConfig, EngineProfile, FaultInjectable,
-    FeedbackDomain, FloatArena, HeadConfig, HeadKind, HuberLoss, InputConfig, InputStageKind,
-    MseLoss, RationalMultiLabelLoss, RegimeConfig, RegimeController, RolloutState, SeuTarget,
-    SliceRolloutState, StaticArena, StaticEngine, StaticRolloutState, StepFeedback, XRaySnapshot,
-    XRayTelemetry,
+    BankMeta, BankSwitchOutcome, BartlettPageHinkley, CayleyEngine, CustomLoss, EngineConfig,
+    EngineProfile, FaultInjectable, FeedbackDomain, FloatArena, HeadConfig, HeadKind, HuberLoss,
+    InputConfig, InputStageKind, MseLoss, RationalMultiLabelLoss, RegimeConfig, RegimeController,
+    RolloutState, SeuTarget, SliceRolloutState, StaticArena, StaticEngine, StaticRolloutState,
+    StepFeedback, XRaySnapshot, XRayTelemetry,
 };
+pub use serde_bin::{fnv1a64_bytes, BankQuant, SerdeError};
 
 #[cfg(test)]
 mod tests {
@@ -3896,5 +3902,128 @@ mod tests {
         for &v in ov.engine.arena.as_slice().iter().chain(ov.belief.state.iter()) {
             assert!(v.is_finite());
         }
+    }
+
+    #[test]
+    fn test_m5_serde_mcc6_mcb6_q14_and_fixed_point_nostd_bit_exact() {
+        use crate::fixed_point::{FixedCayleyCore, FixedCayleyCoreNoStd, Q39_24, FIXED_2D_SLOTS};
+        use crate::modular::config::{required_floats, EngineConfig};
+        use crate::modular::engine::{DynamicEngine, StaticEngine};
+        use crate::modular::traits::{FaultInjectable, SeuTarget};
+        use crate::serde_bin::{BankQuant, SerdeError};
+
+        // 1. Bit-exactness: heap FixedCayleyCore vs stack-only FixedCayleyCoreNoStd over 500 steps + SEU
+        let mut fc_heap = FixedCayleyCore::new(4, 3, 2026);
+        let mut fc_nostd = FixedCayleyCoreNoStd::<4, FIXED_2D_SLOTS, 3>::new(2026);
+        let mut rng = crate::math::splitmix64(0x9E37_79B9);
+        for step in 0..500usize {
+            let mut x_q = [Q39_24(0); 4];
+            for item in &mut x_q {
+                rng = crate::math::splitmix64(rng);
+                let v = (((rng >> 48) as i32) - 32768) as f32 / 16384.0;
+                *item = Q39_24::from_f32_boundary(v);
+            }
+            let target = step % 3;
+            let p_h = fc_heap.step_supervised_class_q(&x_q, target, true);
+            let p_n = fc_nostd.step_supervised_class_q(&x_q, target, true);
+            assert_eq!(p_h, p_n, "class prediction diverged at step {step}");
+            assert_eq!(fc_heap.logits, fc_nostd.logits, "logits diverged at step {step}");
+            assert_eq!(fc_heap.probs, fc_nostd.probs, "probs diverged at step {step}");
+
+            let ty = Q39_24::from_f32_boundary(((target as f32) - 1.0) * 0.5);
+            let r_h = fc_heap.step_supervised_reg_q(&x_q, ty, true);
+            let r_n = fc_nostd.step_supervised_reg_q(&x_q, ty, true);
+            assert_eq!(r_h, r_n, "reg_pred diverged at step {step}");
+
+            if step == 250 {
+                fc_heap.inject_bit30_seu(SeuTarget::StateAndWeights { bank_idx: 0, slot_idx: 2 });
+                fc_nostd.inject_bit30_seu(SeuTarget::StateAndWeights { bank_idx: 0, slot_idx: 2 });
+                let s_h = fc_heap.scrub_all_seu();
+                let s_n = fc_nostd.scrub_all_seu();
+                assert!(s_h > 0 && s_h == s_n, "SEU scrub mismatch: {s_h} vs {s_n}");
+            }
+        }
+        assert_eq!(
+            fc_heap.state_digest_fnv1a(),
+            fc_nostd.state_digest_fnv1a(),
+            "0-ULP digest mismatch between heap and no_std FixedCayleyCore!"
+        );
+
+        // 2. Stack StaticEngine slice MCC6 + corruption immutability + MCB6 Q1.14 transfer
+        let cfg = EngineConfig::cortical_columns(3, 6, 3, 77);
+        let req_f = required_floats(&cfg);
+        assert!(req_f <= 24_576, "unexpected req_f={req_f}");
+        let mut s_eng = StaticEngine::<24_576, 3>::try_new(cfg.clone()).expect("StaticEngine fits");
+        let mut s_clone = StaticEngine::<24_576, 3>::try_new(cfg).expect("StaticEngine clone fits");
+        s_eng.start_episode();
+        s_clone.start_episode();
+
+        let mut x = [0.0_f32; 6];
+        for step in 0..180usize {
+            let cls = step % 3;
+            for (j, xj) in x.iter_mut().enumerate() {
+                *xj = if j % 3 == cls { 1.0 } else { -0.3 } + 0.05 * ((step as f32) * 0.17 + j as f32).cos();
+            }
+            let _ = s_eng.step_supervised_class(&x, cls, true, true, true);
+        }
+
+        let ckpt_len = s_eng.checkpoint_byte_len();
+        let mut ckpt_buf = vec![0u8; ckpt_len];
+        let written = s_eng.write_checkpoint_into(&mut ckpt_buf).expect("write MCC6");
+        assert_eq!(written, ckpt_len);
+
+        // Corrupted checksum/magic must fail BEFORE mutating destination engine
+        let digest_before = s_clone.state_digest_fnv1a();
+        let mut bad_chk = ckpt_buf.clone();
+        bad_chk[10] ^= 0x5A;
+        assert_eq!(
+            s_clone.load_checkpoint_in_place(&bad_chk),
+            Err(SerdeError::ChecksumMismatch)
+        );
+        assert_eq!(s_clone.state_digest_fnv1a(), digest_before, "mutated on bad checksum!");
+
+        let mut bad_magic = ckpt_buf.clone();
+        bad_magic[0] ^= 0x01;
+        // Magic mismatch is reported as ChecksumMismatch (trailing FNV-1a checked first) or BadMagic
+        assert!(s_clone.load_checkpoint_in_place(&bad_magic).is_err());
+        assert_eq!(s_clone.state_digest_fnv1a(), digest_before, "mutated on corrupt header!");
+
+        s_clone.load_checkpoint_in_place(&ckpt_buf).expect("load MCC6 into StaticEngine");
+        assert_eq!(s_eng.state_digest_fnv1a(), s_clone.state_digest_fnv1a());
+
+        // Bit-identical continuation after restore
+        for step in 0..40usize {
+            let cls = (step + 1) % 3;
+            for (j, xj) in x.iter_mut().enumerate() {
+                *xj = if j % 3 == cls { 0.9 } else { -0.4 };
+            }
+            let a = s_eng.step_supervised_class(&x, cls, true, true, true);
+            let b = s_clone.step_supervised_class(&x, cls, true, true, true);
+            assert_eq!(a.0, b.0);
+            assert_eq!(a.1.to_bits(), b.1.to_bits());
+        }
+        assert_eq!(s_eng.state_digest_fnv1a(), s_clone.state_digest_fnv1a());
+
+        // MCB6 Q14 ~2x smaller than F32 + faithful cross-bank import on DynamicEngine
+        let d_eng = DynamicEngine::from_checkpoint_bytes(&ckpt_buf).expect("load DynamicEngine from MCC6");
+        let f32_len = d_eng.bank_capsule_byte_len(0, BankQuant::F32);
+        let q14_len = d_eng.bank_capsule_byte_len(0, BankQuant::Q14);
+        assert!(q14_len * 18 < f32_len * 10, "expected Q14 <= ~55% of F32: {q14_len} vs {f32_len}");
+        let cap_f32 = d_eng.export_bank_bytes(0, BankQuant::F32).expect("export F32");
+        let cap_q14 = d_eng.export_bank_bytes(0, BankQuant::Q14).expect("export Q14");
+
+        let mut d_recv_f32 = DynamicEngine::from_checkpoint_bytes(&ckpt_buf).expect("recv F32");
+        let mut d_recv_q14 = DynamicEngine::from_checkpoint_bytes(&ckpt_buf).expect("recv Q14");
+        // Import Bank 0 capsule into Bank 1 and switch active bank cleanly via test switch or direct Bank 0 overwrite after reset
+        d_recv_f32.import_bank_from_slice(0, &cap_f32).expect("import F32");
+        d_recv_q14.import_bank_from_slice(0, &cap_q14).expect("import Q14");
+        let probe = [1.0_f32, -0.3, -0.3, 1.0, -0.3, -0.3];
+        d_recv_f32.step_supervised_class(&probe, 0, false, false, false);
+        d_recv_q14.step_supervised_class(&probe, 0, false, false, false);
+        let mut max_p_diff = 0.0_f32;
+        for (pa, pb) in d_recv_f32.probs().iter().zip(d_recv_q14.probs().iter()) {
+            max_p_diff = max_p_diff.max((pa - pb).abs());
+        }
+        assert!(max_p_diff < 1e-2, "Q1.14 transfer prob drift too large: {max_p_diff}");
     }
 }

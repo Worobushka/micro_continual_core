@@ -18,7 +18,9 @@ use axiom_zero::{
 
 use crate::algebra::{nlms_step, rational_sat_and_deriv, rmsprop_step, scrub_slice_seu};
 use crate::math::{fast_dot, fast_scale, rand_unit_f32, rational_pos_and_deriv, splitmix64};
-use crate::modular::arena::{ArenaCursorMut, ArenaCursorRef, DynamicArena, FloatArena, StaticArena};
+#[cfg(feature = "std")]
+use crate::modular::arena::DynamicArena;
+use crate::modular::arena::{ArenaCursorMut, ArenaCursorRef, FloatArena, StaticArena};
 use crate::modular::backbone::{
     apply_backbone_rmsprop_soa, assemble_gated_features_soa, backward_adapter_and_rtrl_soa,
     backward_backbone_soa, backward_features_only_soa, step_backbone_recurrence_soa,
@@ -37,8 +39,10 @@ use crate::modular::heads::{
     BankWeightsRef, HeadOptScratchMut,
 };
 use crate::modular::input::{InputMeta, InputViewMut, InputViewRef};
+#[cfg(feature = "std")]
+use crate::modular::regime::DynamicBanks;
 use crate::modular::regime::{
-    BankMeta, BankMetaStore, BankSwitchOutcome, DynamicBanks, FeedbackDomain, RegimeController,
+    BankMeta, BankMetaStore, BankSwitchOutcome, FeedbackDomain, RegimeController,
     StaticBanks,
 };
 use crate::modular::traits::{
@@ -47,6 +51,7 @@ use crate::modular::traits::{
 };
 
 /// Single-allocation heap-backed modular engine (`1` `Vec<f32>` at construction, `0` allocs on hot step).
+#[cfg(feature = "std")]
 pub type DynamicEngine = CayleyEngine<DynamicArena, DynamicBanks>;
 
 /// Pure stack/static modular engine (`0` heap allocations even in constructor; `#![no_std]` ready).
@@ -56,6 +61,7 @@ pub type StaticEngine<const CAP: usize, const BANKS: usize = 4> =
 /// Caller-borrowed flat-slice modular engine (0 internal storage ownership).
 pub type ArenaEngine<'a> = CayleyEngine<&'a mut [f32], &'a mut [BankMeta]>;
 
+#[cfg(feature = "std")]
 pub type DynamicRolloutState = RolloutState<DynamicArena>;
 pub type StaticRolloutState<const CAP: usize> = RolloutState<StaticArena<CAP>>;
 pub type SliceRolloutState<'a> = RolloutState<&'a mut [f32]>;
@@ -969,6 +975,7 @@ pub struct RolloutState<R: FloatArena> {
     pub has_prev: bool,
 }
 
+#[cfg(feature = "std")]
 impl RolloutState<DynamicArena> {
     pub fn new(cfg: EngineConfig) -> Self {
         let len = required_rollout_floats(&cfg);
@@ -1145,6 +1152,7 @@ pub struct CayleyEngine<A: FloatArena, B: BankMetaStore> {
     pub has_pending_reward: bool,
 }
 
+#[cfg(feature = "std")]
 impl DynamicEngine {
     /// Creates a heap-backed modular engine with ONE flat `Vec<f32>` allocation (0 allocs on hot step).
     pub fn new(cfg: EngineConfig) -> Self {
@@ -1377,6 +1385,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         self.regime.banks.as_slice().get(bank_idx).map(|m| m.train_steps).unwrap_or(0)
     }
 
+    #[cfg(feature = "std")]
     pub fn export_active_proto_q14(&self) -> Vec<i16> {
         let p = carve_parts_ref(self.arena.as_slice(), &self.cfg, self.regime.active_idx());
         p.bank_active.export_proto_q14()

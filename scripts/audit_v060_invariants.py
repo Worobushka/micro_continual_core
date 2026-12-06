@@ -25,6 +25,7 @@ CORE_FILES = (
     "src/modular/kerr_overlay.rs",
     "src/modular/regime.rs",
     "src/modular/engine.rs",
+    "src/serde_bin.rs",
 )
 
 FORBIDDEN = (

@@ -9,8 +9,14 @@ readme = "README.md"
 homepage = "https://github.com/Worobushka/micro_continual_core"
 repository = "https://github.com/Worobushka/micro_continual_core"
 
+[workspace]
+members = [".", "crates/axiom_zero", "crates/mcc_ffi"]
+default-members = ["."]
+
 [features]
-strict_deterministic = []
+default = ["std"]
+std = ["axiom_zero/std"]
+strict_deterministic = ["axiom_zero/strict_deterministic"]
 
 [dependencies]
-axiom_zero = { path = "crates/axiom_zero" }
+axiom_zero = { path = "crates/axiom_zero", default-features = false }

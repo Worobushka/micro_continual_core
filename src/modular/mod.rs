@@ -19,11 +19,14 @@ pub mod config;
 pub mod engine;
 pub mod heads;
 pub mod input;
+#[cfg(feature = "std")]
 pub mod kerr_overlay;
 pub mod regime;
 pub mod traits;
 
-pub use arena::{ArenaCursorMut, ArenaCursorRef, DynamicArena, FloatArena, StaticArena};
+#[cfg(feature = "std")]
+pub use arena::DynamicArena;
+pub use arena::{ArenaCursorMut, ArenaCursorRef, FloatArena, StaticArena};
 pub use config::{
     required_all_banks_floats, required_backbone_grad_floats, required_backbone_params_floats,
     required_band0_weights_floats, required_bank_weights_floats, required_floats,
@@ -31,17 +34,21 @@ pub use config::{
     required_rtrl_sens_floats, required_workspace_floats, BackboneConfig, EngineConfig,
     EngineProfile, HeadConfig, HeadKind, InputConfig, RegimeConfig, MODULAR_NUM_BANDS,
 };
+#[cfg(feature = "std")]
+pub use engine::{DynamicEngine, DynamicRolloutState};
 pub use engine::{
-    ArenaEngine, CayleyEngine, DynamicEngine, DynamicRolloutState, RolloutState,
-    SliceRolloutState, StaticEngine, StaticRolloutState,
+    ArenaEngine, CayleyEngine, RolloutState, SliceRolloutState, StaticEngine, StaticRolloutState,
 };
 pub use heads::{
     fill_p4_logprob_grads_masked, masked_argmax, rational_probs_p4_masked_into,
 };
 pub use input::{count_sketch_project, spatial_d4_project, InputMeta, InputStageKind};
+#[cfg(feature = "std")]
 pub use kerr_overlay::{CayleyBeliefState, EligibilityTraceRing, KerrEpisodicOverlay};
+#[cfg(feature = "std")]
+pub use regime::DynamicBanks;
 pub use regime::{
-    BankMeta, BankMetaStore, BankSwitchOutcome, BartlettPageHinkley, DynamicBanks, FeedbackDomain,
+    BankMeta, BankMetaStore, BankSwitchOutcome, BartlettPageHinkley, FeedbackDomain,
     RegimeController, StaticBanks,
 };
 pub use traits::{

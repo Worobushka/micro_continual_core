@@ -1,0 +1,12 @@
+[package]
+name = "mcc_ffi"
+version = "0.6.0"
+edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "Panic-safe C ABI wrapper for MicroContinualCore v0.6.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+micro_continual_core = { path = "../..", default-features = true }

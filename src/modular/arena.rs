@@ -209,11 +209,13 @@ impl<const CAP: usize> FloatArena for StaticArena<CAP> {
 }
 
 /// Heap-backed single-allocation flat float arena (`1` `Vec<f32>` at construction, `0` allocs on hot step).
+#[cfg(feature = "std")]
 #[derive(Clone, Debug)]
 pub struct DynamicArena {
     data: Vec<f32>,
 }
 
+#[cfg(feature = "std")]
 #[axiom_zero]
 impl DynamicArena {
     #[inline]
@@ -229,6 +231,7 @@ impl DynamicArena {
     }
 }
 
+#[cfg(feature = "std")]
 impl FloatArena for DynamicArena {
     #[inline(always)]
     fn as_slice(&self) -> &[f32] {
