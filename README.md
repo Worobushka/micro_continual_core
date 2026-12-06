@@ -1,9 +1,9 @@
 # MicroContinualCore v0.6.0
 
-**Clean Modular Zero-Transcendental & Zero-`sqrt` Algebraic Online Continual RL (`SoA Slice/Arena CayleyEngine`, Continuous Fractional-$d$ Orthogonal RTRL, Deterministic `Q8.24` Core) in Rust (`#[axiom_zero]`) with 75 Constructive 0-Axiom Lean 4 Proofs**
+**Clean Modular Zero-Transcendental & Zero-`sqrt` Algebraic Online Continual RL (`SoA Slice/Arena CayleyEngine`, Continuous Fractional-$d$ Orthogonal RTRL, `ContinuousActorCritic`, `KerrEpisodicOverlay`, `SpatialD4`, Deterministic `#![no_std]` `Q8.24` Core, `MCC6`/`MCB6` Serde, C-ABI & Python Client) in Rust (`#[axiom_zero]`) with 76 Constructive 0-Axiom Lean 4 Proofs**
 
 **Authors:** Adrian Aleksandrovich İşmuhanov ([ORCID `0009-0002-4761-1952`](https://orcid.org/0009-0002-4761-1952)) & Sofia Sidorenko ([ORCID `0009-0006-5368-062X`](https://orcid.org/0009-0006-5368-062X))  
-**Zenodo Concept DOI:** [`10.5281/zenodo.24424982`](https://doi.org/10.5281/zenodo.24424982) | **License:** [`PolyForm-Noncommercial-1.0.0`](LICENSE) *(embedded `crates/axiom_zero`: `MIT OR Apache-2.0`)* | **Roadmap:** [ROADMAP_v0.6.0.md](ROADMAP_v0.6.0.md) | **Verification Report:** [verification_report_v060_resolved.md](verification_report_v060_resolved.md)
+**Zenodo Concept DOI:** [`10.5281/zenodo.24424982`](https://doi.org/10.5281/zenodo.24424982) | **License:** [`PolyForm-Noncommercial-1.0.0`](LICENSE) *(embedded `crates/axiom_zero`: `MIT OR Apache-2.0`)* | **Roadmap:** [ROADMAP_v0.6.0.md](ROADMAP_v0.6.0.md) | **Verification Reports:** [verification_report_v060_full.md](verification_report_v060_full.md) · [verification_report_v060_resolved.md](verification_report_v060_resolved.md)
 
 > [!CAUTION]
 > **Scientific Integrity & Retraction Notice for `v0.3.0` (`10.5281/zenodo.24424983`):**  
@@ -13,18 +13,20 @@
 
 ## Clean `v0.6.0` Modular Architecture (Zero Legacy Monoliths)
 
-`micro_continual_core` (`v0.6.0`) is a clean, legacy-free (`14` core `#[axiom_zero]` modules, `0` legacy `v0.4`/`v0.5` monoliths), single-pass online continual learning and reinforcement learning engine written in Rust:
-- **`#[axiom_zero]` Core Contract (`scripts/audit_v060_invariants.py`, 14/14 modules):** Enforced at compile time by `axiom_zero_macros` across `src/algebra.rs`, `src/fixed_point.rs`, `src/fractional_od.rs`, `src/math.rs`, `src/memory.rs`, and `src/modular/{mod,arena,config,traits,input,backbone,heads,regime,engine}.rs`:
+`micro_continual_core` (`v0.6.0`) is a clean, legacy-free (`17` core `#[axiom_zero]` modules, `0` legacy `v0.4`/`v0.5` monoliths), single-pass online continual learning and reinforcement learning engine written in Rust:
+- **`#[axiom_zero]` Core Contract (`scripts/audit_v060_invariants.py`, 17/17 modules):** Enforced at compile time by `axiom_zero_macros` across `src/algebra.rs`, `src/env_hard_pomdp.rs`, `src/fixed_point.rs`, `src/fractional_od.rs`, `src/math.rs`, `src/memory.rs`, `src/serde_bin.rs`, and `src/modular/{mod,arena,config,traits,input,backbone,heads,kerr_overlay,regime,engine}.rs`:
   - **0% transcendental functions (`[E012]`) and 0% `.sqrt()` (`[E013]`):** verified by **20 `compile_fail` doctests** in `crates/axiom_zero`.
-  - **0 heap allocations on all hot paths (`tests/zero_alloc_unified.rs`, 5/5 tests):** including `DynamicEngine`, stack-only `StaticEngine<CAP, B>`, `predict_class_readonly` up to `16,384` rollout floats (`raw_in = 128` verified at `0` allocs), `FractionalOdCore`, `ThoughtLoop K=2`, `Cross-Bank Blending`, `M3-A FracPowers`, and `M3-B PowerLawTail`.
-  - **100% Full-Arena SEU Scrubbing (`FaultInjectable`):** Bit-30 State+Weights injection hits every active band (`B0/B1/B2/BandF/FP/PT/TL/Head/Blend/State`), and `scrub_all_seu()` repairs 100% of arena floats, optimizer buffers, RL eligibility traces, `BartlettPageHinkley` accumulators, inline scalars, `FractionalOdCore` fields, and `FixedCayleyCore` registers.
+  - **0 heap allocations on all hot paths (`tests/zero_alloc_unified.rs`, 8/8 tests):** covering `DynamicEngine`, stack-only `StaticEngine<CAP, B>`, `CorticalColumns`, `ContinuousActorCritic`, `SpatialD4`, `KerrEpisodicOverlay`, `FixedCayleyCoreNoStd`, slice `MCC6`/`MCB6` serde, `predict_class_readonly` up to `16,384` floats, `FractionalOdCore`, `ThoughtLoop K=2`, `Cross-Bank Blending`, `M3-A FracPowers`, and `M3-B PowerLawTail`.
+  - **Zero-dependency `#![no_std]` & Binary Serde (`M5`):** `micro_continual_core --lib --no-default-features --target wasm32-unknown-unknown` compiles under both default and `strict_deterministic`; `FixedCayleyCoreNoStd` matches `FixedCayleyCore` bit-for-bit; `MCC6` (full engine checkpoints) and `MCB6` (`F32` / `Q14` ~2× compressed transferable bank capsules with FNV-1a verification before mutation) run allocation-free on borrowed slices; exposed via panic-safe C-ABI (`crates/mcc_ffi`) and Python `ctypes` (`scripts/mcc_python.py`).
+  - **Continuous RL, Episodic Memory & Spatial $D_4$ (`M4`):** `ContinuousActorCritic` (0% `exp`/`ln` Cauchy policy + opt-in OU noise, Lean 4 `step141`), `KerrEpisodicOverlay` (opt-in `HardPOMDP v2` wrapper with synchronized LRU eviction), and `SpatialD4` (exact 16D dihedral-invariant/covariant projection, `0 B` overhead in `OneConfig`).
+  - **100% Full-Arena SEU Scrubbing (`FaultInjectable`):** Bit-30 State+Weights injection hits every active band (`B0/B1/B2/BandF/FP/PT/TL/Head/Blend/State`), and `scrub_all_seu()` repairs 100% of arena floats, optimizer buffers, RL eligibility traces, `BartlettPageHinkley` accumulators, inline scalars, `FractionalOdCore`, `FixedCayleyCore`/`FixedCayleyCoreNoStd`, and `KerrEpisodicOverlay` fields with `0` false positives on healthy runs.
 - **Modular `SoA Slice/Arena` Engine (`src/modular/`):**
   - Arbitrary `raw_in_dim` (`1..4096+` with deterministic `CountSketch`), arbitrary `num_classes` (`action_mask`), `MultiRegHead` (`K >= 1`), `ProtoMetricHead` (`Q1.14`), composable `CustomLoss` (`MseLoss`, `HuberLoss`, `AsymmetricScoreLoss`, `RationalMultiLabelLoss`), `0 B` sleeping-bank optimizer scratchpad, `&self` non-mutating `RolloutState`, and `RegimeController` (`BartlettPageHinkley` + unlimited-bank `Par6` parallel probing).
   - Opt-in (`default: false` in `OneConfig` per strict LOO discipline): `Band F` continuous fractional-$d$ slots (`u_min = 0.0`), `M2.1-A ThoughtLoop K=2` (stateless 2-pass orthogonal readout refinement), `M2.1-B Cross-Bank Soft Blending` (restricted to shared `Skip + Band 0` under `IndepBB`), `M3-A Fractional Cayley Powers` ($R^{1/3}, R^{2/3}, R^1$), and `M3-B BIBO-Normalized Padé [2/2]² Power-Law Tails` ($r=4, M=7$, unit DC gain, $|h_{c,m}| \le \|u_{\text{in}}\|_\infty$).
 - **Continuous Fractional-Dimension Orthogonal RTRL (`src/fractional_od.rs`):**
   - Smooth bidirectional effective dimension $d_{\text{eff}} = 2 + \sum \tilde{\alpha}_k \in [2, 6]$ with saddle-free rational gates $\alpha_k(u) = \mathrm{clamp}(2\max(0,u)/(1+\max(0,u)), 0, 1)$, anti-gauge generator saturation $\theta / \sqrt{1 + (\theta/\Theta_{\max})^2}$, hyperplane-saddle escape (`H1`), gauge-proof discontinuity-free factorized $S^3$ quaternion retraction $q_{\text{eff}} = q_{\text{tilt}}(\alpha_2 \cdot \mathrm{sat}(v_{xy})) \cdot q_z(w_z, z_z)$ (`C1`), contiguous 32-step ring-buffer holonomy subword-BPTT (`enable_cycle_consistency`, strictly for faithful finite-group tasks), bounded soft Local Plasticity Revival (`H6`), and `Q1.14` parity export (`M7`).
 - **Deterministic Zero-FPU `Q8.24` / `Q39.24` Engine (`src/fixed_point.rs`):** 100% integer arithmetic (`i32`/`i64`/`i128`), bit-identical across `x86_64` and `wasm32-wasip1`.
-- **Constructive Lean 4 Proofs (`proofs/MicroContinualCoreProofs.lean`):** **75** verified `#print axioms` checks (`step01`–`step140`, `step142`) with **0 axioms** (not even `propext` or `Quot.sound`) — including linked anti-gauge bounds & $\det(G) = +1$ (`step139`), genuine unit-DC-gain BIBO recurrence/convex-readout invariance & $P_0 \dots P_6 > 0$ (`step140`), and the factorized $S^3$ anti-gauge theorem $1 - \langle R(q_{\text{eff}}) e_z, e_z\rangle \le 8\alpha_2^2\Theta_{\text{tilt}}^2$, $\det(R(q)) = +1$, full 6-pair tangent orthogonality, and `DualBalance` derivations (`step142`).
+- **Constructive Lean 4 Proofs (`proofs/MicroContinualCoreProofs.lean`):** **76** verified `#print axioms` checks (`step01`–`step142`) with **0 axioms** (not even `propext` or `Quot.sound`) — including linked anti-gauge bounds & $\det(G) = +1$ (`step139`), genuine unit-DC-gain BIBO recurrence/convex-readout invariance & $P_0 \dots P_6 > 0$ (`step140`), rational continuous Cauchy policy & OU variance bracket (`step141`), and the factorized $S^3$ anti-gauge theorem (`step142`).
 
 ---
 
@@ -112,26 +114,24 @@ Building directly on `v0.5.0` under the same strict `#[axiom_zero]` (`[E012]` + 
   - **`RepeatPrev K=4 / 8 / 16 / 24`:** `77.8% / 64.6% (+6.6 pp) / 40.3% (+7.2 pp) / 31.0% (+3.6 pp)` *(driven by `P4 Lyap/LK` `+4.8 pp` + `smooth_var_norm` `+4.2 pp` in LOO)*.
   - **Bit-Serial `Add mod 997 / 9973`:** `53.0 / 53.5% → 65.67±3.12% / 57.05±4.42%` (**`+12.7 / +3.6 pp`**, `Shuf = 48.5% / 52.4%`, `P1 J-XOR` `+9.80 pp` in LOO); **`Dyck-2`:** `87.8%` (`Depth>=3: 88.5%`, `Shuf = 33.1%`); **`Waves`:** `90.5% ABC / 90.8% ZS / 89.7% Flip / 75.7% Ret12 (+3.4 pp)`; zero-gate **`T-Maze L=15`:** `93.6 / 93.5%` (`L=5: 97.8 / 99.2%`); **Step 2 Streams:** `STAGGER 91.6% → 93.4±0.6% (+1.8 pp)` (`SEA/Hyp/RBF`: `80.8/77.2/91.1%`).
   - **`NASA C-MAPSS` (Honest Gap):** `FD001 = 24.46`, `FD004 = 28.90` (`SEU = 27.26±1.35`, `EW-Rec = 49.6%`, `any_nan = false`, `RUL-Shuffle = 41.27±0.97`), still trailing specialized `v0.4.1 PURE 2L` (`19.51 / 23.33`).
-- **Clean `v0.6.0` Modular Core (`src/modular/*` + `src/fractional_od.rs`):** Legacy `v0.4`/`v0.5` monolithic files (`src/core.rs`, `src/unified.rs`, `src/rtrl.rs`, `src/adaptive_od.rs`, `src/legacy/*`) have been completely removed from this standalone crate. All verification gates — **75/75** zero-axiom constructive Lean 4 theorems, **14/14** core modules passing static `audit_v060_invariants.py`, **30/30** core & adversarial PoC tests (`default` + `strict_deterministic`), **5/5** zero-heap-allocation hot-path tests, and **29/29** `axiom_zero` tests (including `20 compile_fail`) — pass cleanly. See [verification_report_v060_resolved.md](verification_report_v060_resolved.md) for the complete defect-resolution matrix (`C1`–`C7`, `H1`–`H7`, `M1`–`M10`) and [ROADMAP_v0.6.0.md](ROADMAP_v0.6.0.md) for architecture details.
+- **Clean `v0.6.0` Modular Core (`src/modular/*` + `src/fractional_od.rs` + `src/serde_bin.rs` + `crates/mcc_ffi`):** Legacy `v0.4`/`v0.5` monolithic files (`src/core.rs`, `src/unified.rs`, `src/rtrl.rs`, `src/adaptive_od.rs`, `src/legacy/*`) have been completely removed. The complete **Stage 6 Verification Gate (`scripts/gate_v060.py`, 15 checks)** passes: **76/76** zero-axiom Lean 4 theorems (`step01`–`step142`), **17/17** `audit_v060_invariants.py`, `wasm32 no_std` checks (default + `strict_deterministic`), **36** library tests + **9** Stage 6 verification tests (`1M`-step release fuzz + `10k` corrupt `MCC6`/`MCB6` buffer fuzz) + **8** zero-alloc tests (all passing in debug, release, and `strict_deterministic` release), `29` `axiom_zero` tests, `mcc_ffi` C-ABI + `scripts/mcc_python.py --self-test`, and external `numpy`/`scikit-learn` kernel + stream oracle parity (`cauchy_ex 9.16e-8`, `d4 8.38e-8`, `p4 1.04e-7`, `q24_rot 1.71e-6`).
+- **M4-A Continuous RL (`bench_step10_continuous_rl`, 10 seeds):** `Full ContinuousControl` (i.i.d. Cauchy, `4B`) reaches `Pend(A/B/A2) = -1.143/-1.103/-1.448`, `CartPole = 119.6±36.4` (`+Bit30 SEU/200st: 111.1±37.1, seu_missing=0`), `Reacher = -0.549±0.100`, `nan=0`, outperforming correlated OU (`ou_rho=0.85`: CartPole `38.1±4.9`), Gaussian placebo (`100.5±30.4`), and `Reward-Shuffle` (`21.3±6.0`).
+- **M4-B HardPOMDP v2 (`bench_m4_kerr_pomdp`, `strict_honest`, 15% glitch, 10 seeds):** `EpisodicKerr (+ Noisy Cloze)` achieves `19.7±8.3%` online (`Ret 8.6±9.0%`, `286.1 KB`, `17.52 us`, `fin=true`) vs `8.6±5.1%` (`No Cloze`), `0.8±0.8%` (`OneConfig`), and `0.2±0.4%` (`Reward-Shuffle`).
+- See [verification_report_v060_full.md](verification_report_v060_full.md) and [verification_report_v060_resolved.md](verification_report_v060_resolved.md) for the complete audit ledger, and [ROADMAP_v0.6.0.md](ROADMAP_v0.6.0.md) for architecture details.
 
 ---
 
 ## Reproducing All Verifications & Benchmarks
 
-> **External Dataset Prerequisites:** All synthetic, group-theory, RL, fixed-point, and lifelong curriculum suites run out of the box with zero downloads. Real-data **ELEC2** (`electricity-normalized.arff`) and **NASA C-MAPSS** (`CMAPSSData/train_FD001..4.txt`, `test_FD001..4.txt`, `RUL_FD001..4.txt`) are loaded from the repository root (gracefully skipped if missing).
+> **External Dataset Prerequisites:** All synthetic, group-theory, RL, fixed-point, and Stage 6 oracle suites run out of the box with zero downloads. Real-data **ELEC2** (`electricity-normalized.arff`) and **NASA C-MAPSS** (`CMAPSSData/train_FD001..4.txt`, `test_FD001..4.txt`, `RUL_FD001..4.txt`) are loaded from the repository root (gracefully skipped if missing).
 
 ```bash
-# 1. Verify all 75 constructive Lean 4 theorems (0 axioms) & v0.6.0 static invariants (14/14 core modules)
-lean proofs/MicroContinualCoreProofs.lean
-python scripts/audit_v060_invariants.py
+# 1. Run full Stage 6 master verification gate (all 15 checks: audit, clippy, wasm32 no_std, Lean 76/76, debug+release+strict tests, FFI+Python, numpy/sklearn oracle)
+python scripts/gate_v060.py
 
-# 2. Verify #[axiom_zero] (20 compile_fail incl. [E013] sqrt ban), 30 core/PoC tests (default + strict_deterministic), and 5 zero-alloc tests
-cargo test --release --manifest-path crates/axiom_zero/Cargo.toml
-cargo test --release --lib
-cargo test --release --features strict_deterministic --lib
-cargo test --release --test zero_alloc_unified
-
-# 3. Run clean v0.6.0 Modular Core, FractionalO(d), Curriculum, M3 Fractional Ops & 16-Stage Lifelong benchmarks
+# 2. Or run M4 Continuous RL & Kerr HardPOMDP benchmarks individually
+cargo run --release --bin bench_step10_continuous_rl
+cargo run --release --bin bench_m4_kerr_pomdp
 cargo run --release --bin bench_m1_suite
 cargo run --release --bin bench_m2_fractional -- --seeds 5
 cargo run --release --bin bench_m2_curriculum -- --seeds 5
