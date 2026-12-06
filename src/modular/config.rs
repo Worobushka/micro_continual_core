@@ -23,6 +23,8 @@ pub enum HeadKind {
     ProtoMetric,
     /// Combined Classifier/Actor + Multi-Output Critic/Regressor (canonical `One-Config` universal head).
     DualActorCritic,
+    /// Continuous-action Cauchy + OU actor (`a in [-1, 1]^A` via rational saturation `z / sqrt(1 + z^2)`) + value critic.
+    ContinuousActorCritic,
 }
 
 impl HeadKind {
@@ -32,18 +34,31 @@ impl HeadKind {
     }
 
     #[inline]
+    pub const fn has_continuous_actor(self) -> bool {
+        matches!(self, Self::ContinuousActorCritic)
+    }
+
+    #[inline]
+    pub const fn has_actor_linear(self) -> bool {
+        matches!(self, Self::Classifier | Self::DualActorCritic | Self::ContinuousActorCritic)
+    }
+
+    #[inline]
     pub const fn has_proto(self) -> bool {
         matches!(self, Self::ProtoMetric)
     }
 
     #[inline]
     pub const fn has_logits(self) -> bool {
-        matches!(self, Self::Classifier | Self::ProtoMetric | Self::DualActorCritic)
+        matches!(
+            self,
+            Self::Classifier | Self::ProtoMetric | Self::DualActorCritic | Self::ContinuousActorCritic
+        )
     }
 
     #[inline]
     pub const fn has_reg(self) -> bool {
-        matches!(self, Self::MultiReg | Self::DualActorCritic)
+        matches!(self, Self::MultiReg | Self::DualActorCritic | Self::ContinuousActorCritic)
     }
 }
 
@@ -68,6 +83,8 @@ pub enum EngineProfile {
     UnitaryLimit,
     /// Compact "Cortical Columns" lifelong profile (`IndepBB` + `Cross-Bank Blending`, no heavy `ALL-ON` bands).
     CorticalColumns,
+    /// Continuous-action RL control (`ContinuousActorCritic`: rational Cauchy policy + conditional OU noise).
+    ContinuousControl,
 }
 
 /// Input conditioning and optional deterministic `Count-Sketch` projection configuration.
@@ -318,6 +335,8 @@ pub struct HeadConfig {
     pub proto_scale: f32,
     pub proto_center_beta: f32,
     pub proto_ema_lr: f32,
+    pub ou_rho: f32,
+    pub use_gaussian_score_ctrl: bool,
 }
 
 impl HeadConfig {
@@ -325,6 +344,15 @@ impl HeadConfig {
     pub const fn sanitized_classes(&self) -> usize {
         if self.kind.has_logits() {
             if self.num_classes == 0 { 1 } else { self.num_classes }
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    pub const fn sanitized_action_dim(&self) -> usize {
+        if self.kind.has_continuous_actor() {
+            self.sanitized_classes()
         } else {
             0
         }
@@ -438,6 +466,8 @@ impl EngineConfig {
                 proto_scale: 10.0,
                 proto_center_beta: 0.15,
                 proto_ema_lr: 0.12,
+                ou_rho: 0.0,
+                use_gaussian_score_ctrl: false,
             },
             regime: RegimeConfig {
                 max_banks: 4,
@@ -550,6 +580,34 @@ impl EngineConfig {
         c.backbone.shared_backbone = false;
         c.head.enable_bank_blending = true;
         c.regime.max_banks = if max_banks == 0 { 8 } else { max_banks };
+        c.regime.probe_episodes = 2;
+        c
+    }
+
+    /// Continuous-action RL preset (`ContinuousActorCritic`: Cauchy policy + OU temporal noise + Critic).
+    pub const fn continuous_rl(action_dim: usize, raw_in_dim: usize, max_banks: usize, seed: u64) -> Self {
+        let ad = if action_dim == 0 { 1 } else { action_dim };
+        let nb = if max_banks == 0 { 1 } else { max_banks };
+        let mut c = Self::one_config(ad, raw_in_dim, seed);
+        c.profile = EngineProfile::ContinuousControl;
+        c.backbone.shared_backbone = nb <= 1;
+        c.head.kind = HeadKind::ContinuousActorCritic;
+        c.head.num_classes = ad;
+        c.head.reg_dim = 1;
+        c.head.enable_rl_traces = true;
+        c.head.enable_bank_blending = nb > 1;
+        c.head.ou_rho = 0.0;
+        c.head.use_gaussian_score_ctrl = false;
+        c.head.ro_lr = 0.012;
+        c.head.critic_lr = 0.018;
+        c.head.gamma = 0.98;
+        c.head.trace_lambda = 0.80;
+        c.head.entropy_beta = 0.01;
+        c.regime.max_banks = nb;
+        c.regime.enable_bank_switching = nb > 1;
+        c.regime.enable_bartlett_ph = nb > 1;
+        c.regime.enable_surprise_rl = true;
+        c.regime.enable_lyap_lk = true;
         c.regime.probe_episodes = 2;
         c
     }
@@ -795,11 +853,12 @@ pub const fn required_bank_weights_floats(cfg: &EngineConfig, bank_idx: usize) -
         HeadKind::MultiReg => k_reg * fdim + k_reg,
         HeadKind::ProtoMetric => na * fdim + na, // proto + proto_visits
         HeadKind::DualActorCritic => na * fdim + na + k_reg * fdim + k_reg,
+        HeadKind::ContinuousActorCritic => na * fdim + na + na + k_reg * fdim + k_reg,
     };
     let idbd = MODULAR_NUM_BANDS * 4; // beta_actor, h_actor, beta_reg, h_reg
     let bb_n = cfg.active_blend_banks();
     let blend = if bb_n > 0 {
-        let ba = if cfg.head.kind.has_classifier() { bb_n } else { 0 };
+        let ba = if cfg.head.kind.has_actor_linear() { bb_n } else { 0 };
         let br = if cfg.head.kind.has_reg() { bb_n } else { 0 };
         ba + br
     } else {
@@ -835,15 +894,19 @@ pub const fn required_optimizer_scratchpad_floats(cfg: &EngineConfig) -> usize {
     } else {
         0
     };
-    let v_head = if cfg.head.kind.has_classifier() {
-        let vw = if cfg.head.enable_shared_actor_rms { fdim } else { na * fdim };
-        vw + na
-    } else {
-        0
+    let v_head = {
+        let base = if cfg.head.kind.has_actor_linear() {
+            let vw = if cfg.head.enable_shared_actor_rms { fdim } else { na * fdim };
+            vw + na
+        } else {
+            0
+        };
+        let extra_sig = if cfg.head.kind.has_continuous_actor() { na } else { 0 };
+        base + extra_sig
     };
     let bb_n = cfg.active_blend_banks();
     let v_blend = if bb_n > 0 {
-        let ba = if cfg.head.kind.has_classifier() { bb_n } else { 0 };
+        let ba = if cfg.head.kind.has_actor_linear() { bb_n } else { 0 };
         let br = if cfg.head.kind.has_reg() { bb_n } else { 0 };
         ba + br
     } else {
@@ -873,7 +936,7 @@ pub const fn required_workspace_floats(cfg: &EngineConfig) -> usize {
     let k_reg = cfg.head.sanitized_reg_dim();
     let tl_r = cfg.backbone.active_thought_rank();
     let bb_n = cfg.active_blend_banks();
-    let ba = if bb_n > 0 && cfg.head.kind.has_classifier() { bb_n } else { 0 };
+    let ba = if bb_n > 0 && cfg.head.kind.has_actor_linear() { bb_n } else { 0 };
     let br = if bb_n > 0 && cfg.head.kind.has_reg() { bb_n } else { 0 };
 
     let adapter_dim = if cfg.backbone.enable_bank_rotor_adapter {
@@ -904,7 +967,7 @@ pub const fn required_workspace_floats(cfg: &EngineConfig) -> usize {
 
     // Optional M2.1-B Cross-Bank Soft Blending workspace (0 floats when disabled)
     let blend_ws = if bb_n > 0 {
-        let oth_l = if cfg.head.kind.has_classifier() { bb_n * na } else { 0 };
+        let oth_l = if cfg.head.kind.has_actor_linear() { bb_n * na } else { 0 };
         let oth_r = if cfg.head.kind.has_reg() { bb_n * k_reg } else { 0 };
         oth_l + oth_r + ba + br
     } else {
@@ -936,8 +999,9 @@ pub const fn required_workspace_floats(cfg: &EngineConfig) -> usize {
         + tl_ws
         + blend_ws;
 
-    // Head outputs & error buffers (no 32-class limit!)
-    let head_io = na * 4 + k_reg * 2; // logits, probs, psis, logit_errs + reg_pred, reg_errs
+    // Head outputs & error buffers (no 32-class limit!) + optional continuous OU/action buffers (0 when disabled)
+    let cont_ws = if cfg.head.kind.has_continuous_actor() { na * 3 } else { 0 };
+    let head_io = na * 4 + k_reg * 2 + cont_ws; // logits, probs, psis, logit_errs + reg_pred, reg_errs + cont_ou/raw/exec
 
     // RTRL sensitivities + instant backbone parameter grads
     let rtrl = required_rtrl_sens_floats(&cfg.backbone, ein)
@@ -945,12 +1009,14 @@ pub const fn required_workspace_floats(cfg: &EngineConfig) -> usize {
 
     // Optional RL eligibility traces (0 floats when disabled)
     let elig = if cfg.head.enable_rl_traces {
-        let e_actor = if cfg.head.kind.has_classifier() { na * fdim + na } else { 0 };
+        let e_actor = if cfg.head.kind.has_actor_linear() { na * fdim + na } else { 0 };
+        let e_cont_sig = if cfg.head.kind.has_continuous_actor() { na } else { 0 };
         let e_reg = if cfg.head.kind.has_reg() { k_reg * fdim + k_reg } else { 0 };
         MODULAR_NUM_BANDS
             + adapter_dim
             + required_backbone_grad_floats(&cfg.backbone, ein)
             + e_actor
+            + e_cont_sig
             + e_reg
             + ba
             + br

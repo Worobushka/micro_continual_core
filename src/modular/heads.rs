@@ -12,14 +12,14 @@
 //! - `DualActorCriticHead`: combined `Classifier` + `MultiReg`/Critic (default for universal `One-Config`).
 
 use axiom_zero::{
-    axiom_zero, sanitize_f32, total_div_f32, total_div_unit_shifted_f32, total_div_usize,
-    total_get_copy, total_rem_usize, total_set,
+    axiom_zero, sanitize_f32, total_clamp_f32, total_div_f32, total_div_unit_shifted_f32,
+    total_div_usize, total_get_copy, total_rem_usize, total_set,
 };
 
 use crate::algebra::{inv_sqrt_select, nlms_step, rational_sat_and_deriv, rmsprop_step, scrub_slice_seu};
 use crate::math::{
     fast_dot, fast_saxpy, fast_scale, inv_sqrt_newton_f32, rand_signed_f32, rational_pos_and_deriv,
-    splitmix64,
+    splitmix64, sqrt_newton_f32,
 };
 use crate::modular::arena::{ArenaCursorMut, ArenaCursorRef};
 use crate::modular::config::{EngineConfig, HeadConfig, HeadKind, MODULAR_NUM_BANDS};
@@ -309,8 +309,10 @@ pub struct BankWeightsMut<'a> {
     pub idbd_beta_reg: &'a mut [f32],   // [5]
     pub idbd_h_reg: &'a mut [f32],      // [5]
     // M2.1-B optional Cross-Bank Soft Blending / Resonance parameters (0 floats when disabled)
-    pub blend_actor_u: &'a mut [f32],   // [max_banks] when has_classifier
+    pub blend_actor_u: &'a mut [f32],   // [max_banks] when has_actor_linear
     pub blend_reg_u: &'a mut [f32],     // [max_banks] when has_reg
+    // M4-A optional ContinuousActorCritic scale parameters (empty unless ContinuousActorCritic)
+    pub cont_log_sigma: &'a mut [f32],  // [action_dim]
 }
 
 /// Read-only view into ONE regime bank's parameters.
@@ -332,6 +334,7 @@ pub struct BankWeightsRef<'a> {
     pub idbd_h_reg: &'a [f32],
     pub blend_actor_u: &'a [f32],
     pub blend_reg_u: &'a [f32],
+    pub cont_log_sigma: &'a [f32],
 }
 
 #[axiom_zero]
@@ -351,7 +354,7 @@ impl<'a> BankWeightsMut<'a> {
         let adapter_b2_gy = cur.take(ad2);
         let adapter_b2_gz = cur.take(ad2);
 
-        let (actor_w, actor_b, reg_w, reg_b, proto, proto_visits) = match cfg.head.kind {
+        let (actor_w, actor_b, cont_log_sigma, reg_w, reg_b, proto, proto_visits) = match cfg.head.kind {
             HeadKind::Classifier => (
                 cur.take(na.saturating_mul(fdim)),
                 cur.take(na),
@@ -359,8 +362,10 @@ impl<'a> BankWeightsMut<'a> {
                 cur.take(0),
                 cur.take(0),
                 cur.take(0),
+                cur.take(0),
             ),
             HeadKind::MultiReg => (
+                cur.take(0),
                 cur.take(0),
                 cur.take(0),
                 cur.take(k_reg.saturating_mul(fdim)),
@@ -373,11 +378,22 @@ impl<'a> BankWeightsMut<'a> {
                 cur.take(0),
                 cur.take(0),
                 cur.take(0),
+                cur.take(0),
                 cur.take(na.saturating_mul(fdim)),
                 cur.take(na),
             ),
             HeadKind::DualActorCritic => (
                 cur.take(na.saturating_mul(fdim)),
+                cur.take(na),
+                cur.take(0),
+                cur.take(k_reg.saturating_mul(fdim)),
+                cur.take(k_reg),
+                cur.take(0),
+                cur.take(0),
+            ),
+            HeadKind::ContinuousActorCritic => (
+                cur.take(na.saturating_mul(fdim)),
+                cur.take(na),
                 cur.take(na),
                 cur.take(k_reg.saturating_mul(fdim)),
                 cur.take(k_reg),
@@ -387,7 +403,7 @@ impl<'a> BankWeightsMut<'a> {
         };
 
         let bb_n = cfg.active_blend_banks();
-        let ba = if bb_n > 0 && cfg.head.kind.has_classifier() { bb_n } else { 0 };
+        let ba = if bb_n > 0 && cfg.head.kind.has_actor_linear() { bb_n } else { 0 };
         let br = if bb_n > 0 && cfg.head.kind.has_reg() { bb_n } else { 0 };
 
         Self {
@@ -408,6 +424,7 @@ impl<'a> BankWeightsMut<'a> {
             idbd_h_reg: cur.take(MODULAR_NUM_BANDS),
             blend_actor_u: cur.take(ba),
             blend_reg_u: cur.take(br),
+            cont_log_sigma,
         }
     }
 
@@ -464,6 +481,7 @@ impl<'a> BankWeightsMut<'a> {
         self.idbd_h_reg.fill(0.0);
         self.blend_actor_u.fill(0.0);
         self.blend_reg_u.fill(0.0);
+        self.cont_log_sigma.fill(0.0);
     }
 
     /// Completely resets ALL per-bank head weights, prototypes, gates, adapters, IDBD, and blending on LRU eviction
@@ -526,6 +544,7 @@ impl<'a> BankWeightsMut<'a> {
         f = f.saturating_add(scrub_slice_seu(self.idbd_h_reg, 4.0, 0.0));
         f = f.saturating_add(scrub_slice_seu(self.blend_actor_u, 8.0, 0.0));
         f = f.saturating_add(scrub_slice_seu(self.blend_reg_u, 8.0, 0.0));
+        f = f.saturating_add(scrub_slice_seu(self.cont_log_sigma, 6.0, 0.0));
         f
     }
 
@@ -548,6 +567,7 @@ impl<'a> BankWeightsMut<'a> {
         flip(self.idbd_beta_reg);
         flip(self.blend_actor_u);
         flip(self.blend_reg_u);
+        flip(self.cont_log_sigma);
     }
 
     #[inline]
@@ -570,6 +590,7 @@ impl<'a> BankWeightsMut<'a> {
             idbd_h_reg: self.idbd_h_reg,
             blend_actor_u: self.blend_actor_u,
             blend_reg_u: self.blend_reg_u,
+            cont_log_sigma: self.cont_log_sigma,
         }
     }
 }
@@ -591,7 +612,7 @@ impl<'a> BankWeightsRef<'a> {
         let adapter_b2_gy = cur.take(ad2);
         let adapter_b2_gz = cur.take(ad2);
 
-        let (actor_w, actor_b, reg_w, reg_b, proto, proto_visits) = match cfg.head.kind {
+        let (actor_w, actor_b, cont_log_sigma, reg_w, reg_b, proto, proto_visits) = match cfg.head.kind {
             HeadKind::Classifier => (
                 cur.take(na.saturating_mul(fdim)),
                 cur.take(na),
@@ -599,8 +620,10 @@ impl<'a> BankWeightsRef<'a> {
                 cur.take(0),
                 cur.take(0),
                 cur.take(0),
+                cur.take(0),
             ),
             HeadKind::MultiReg => (
+                cur.take(0),
                 cur.take(0),
                 cur.take(0),
                 cur.take(k_reg.saturating_mul(fdim)),
@@ -613,11 +636,22 @@ impl<'a> BankWeightsRef<'a> {
                 cur.take(0),
                 cur.take(0),
                 cur.take(0),
+                cur.take(0),
                 cur.take(na.saturating_mul(fdim)),
                 cur.take(na),
             ),
             HeadKind::DualActorCritic => (
                 cur.take(na.saturating_mul(fdim)),
+                cur.take(na),
+                cur.take(0),
+                cur.take(k_reg.saturating_mul(fdim)),
+                cur.take(k_reg),
+                cur.take(0),
+                cur.take(0),
+            ),
+            HeadKind::ContinuousActorCritic => (
+                cur.take(na.saturating_mul(fdim)),
+                cur.take(na),
                 cur.take(na),
                 cur.take(k_reg.saturating_mul(fdim)),
                 cur.take(k_reg),
@@ -627,7 +661,7 @@ impl<'a> BankWeightsRef<'a> {
         };
 
         let bb_n = cfg.active_blend_banks();
-        let ba = if bb_n > 0 && cfg.head.kind.has_classifier() { bb_n } else { 0 };
+        let ba = if bb_n > 0 && cfg.head.kind.has_actor_linear() { bb_n } else { 0 };
         let br = if bb_n > 0 && cfg.head.kind.has_reg() { bb_n } else { 0 };
 
         Self {
@@ -648,6 +682,7 @@ impl<'a> BankWeightsRef<'a> {
             idbd_h_reg: cur.take(MODULAR_NUM_BANDS),
             blend_actor_u: cur.take(ba),
             blend_reg_u: cur.take(br),
+            cont_log_sigma,
         }
     }
 
@@ -676,6 +711,7 @@ pub struct HeadOptScratchMut<'a> {
     pub v_actor_b: &'a mut [f32],
     pub v_blend_actor_u: &'a mut [f32],
     pub v_blend_reg_u: &'a mut [f32],
+    pub v_cont_log_sigma: &'a mut [f32],
 }
 
 #[axiom_zero]
@@ -687,14 +723,15 @@ impl<'a> HeadOptScratchMut<'a> {
         let ad1 = if cfg.backbone.enable_bank_rotor_adapter { cfg.backbone.n_b1_2d } else { 0 };
         let ad2 = if cfg.backbone.enable_bank_rotor_adapter { cfg.backbone.n_b2_3d } else { 0 };
         let bb_n = cfg.active_blend_banks();
-        let ba = if bb_n > 0 && cfg.head.kind.has_classifier() { bb_n } else { 0 };
+        let ba = if bb_n > 0 && cfg.head.kind.has_actor_linear() { bb_n } else { 0 };
         let br = if bb_n > 0 && cfg.head.kind.has_reg() { bb_n } else { 0 };
-        let (vw, vb) = if cfg.head.kind.has_classifier() {
+        let (vw, vb) = if cfg.head.kind.has_actor_linear() {
             let vw_len = if cfg.head.enable_shared_actor_rms { fdim } else { na.saturating_mul(fdim) };
             (cur.take(vw_len), cur.take(na))
         } else {
             (cur.take(0), cur.take(0))
         };
+        let vsig = if cfg.head.kind.has_continuous_actor() { cur.take(na) } else { cur.take(0) };
         Self {
             v_gates: cur.take(MODULAR_NUM_BANDS),
             v_adapter_b1_t: cur.take(ad1),
@@ -705,6 +742,7 @@ impl<'a> HeadOptScratchMut<'a> {
             v_actor_b: vb,
             v_blend_actor_u: cur.take(ba),
             v_blend_reg_u: cur.take(br),
+            v_cont_log_sigma: vsig,
         }
     }
 
@@ -718,9 +756,10 @@ impl<'a> HeadOptScratchMut<'a> {
         self.v_actor_b.fill(0.04);
         self.v_blend_actor_u.fill(0.04);
         self.v_blend_reg_u.fill(0.04);
+        self.v_cont_log_sigma.fill(0.04);
     }
 
-    /// Scrubs ALL 9 RMSProp variance scratchpad slices (`C5` fix).
+    /// Scrubs ALL RMSProp variance scratchpad slices (`C5` fix).
     pub fn scrub_seu(&mut self) -> u64 {
         let scrub = |slice: &mut [f32]| -> u64 {
             let mut c = 0u64;
@@ -742,6 +781,7 @@ impl<'a> HeadOptScratchMut<'a> {
         f = f.saturating_add(scrub(self.v_actor_b));
         f = f.saturating_add(scrub(self.v_blend_actor_u));
         f = f.saturating_add(scrub(self.v_blend_reg_u));
+        f = f.saturating_add(scrub(self.v_cont_log_sigma));
         f
     }
 }
@@ -828,6 +868,29 @@ pub fn head_forward_into(
                 let _ = total_set(reg_pred, k, y);
             }
         }
+        HeadKind::ContinuousActorCritic => {
+            for j in 0..na {
+                let off = j.saturating_mul(fdim);
+                let mut dot = 0.0_f32;
+                if let Some(wj) = bank.actor_w.get(off..off + fdim) {
+                    dot = fast_dot(wj, feat_gated);
+                }
+                let z = sanitize_f32(total_get_copy(bank.actor_b, j, 0.0) + dot).clamp(-64.0, 64.0);
+                let _ = total_set(logits, j, z);
+                let (mu, dmu_dz) = rational_sat_and_deriv(z, exact);
+                let _ = total_set(probs, j, mu);
+                let _ = total_set(psis, j, dmu_dz);
+            }
+            for k in 0..k_reg {
+                let off = k.saturating_mul(fdim);
+                let mut dot = 0.0_f32;
+                if let Some(wk) = bank.reg_w.get(off..off + fdim) {
+                    dot = fast_dot(wk, feat_gated);
+                }
+                let y = sanitize_f32(total_get_copy(bank.reg_b, k, 0.0) + dot).clamp(-1e5, 1e5);
+                let _ = total_set(reg_pred, k, y);
+            }
+        }
     }
 }
 
@@ -895,7 +958,7 @@ pub fn head_backward_to_feat(
                 let _ = total_set(grad_feat, i, sanitize_f32(inv_r * (gu - proj_coeff * fi)));
             }
         }
-        HeadKind::DualActorCritic => {
+        HeadKind::DualActorCritic | HeadKind::ContinuousActorCritic => {
             for c in 0..na {
                 let ec = sanitize_f32(total_get_copy(logit_errs, c, 0.0)).clamp(-8.0, 8.0);
                 if ec.abs() > 1e-12 {
@@ -1246,7 +1309,7 @@ pub fn head_blend_accumulate_other_bank(
     let bdim = blend_dim.min(fdim).min(feat_gated.len());
     let fg_sub = feat_gated.get(..bdim).unwrap_or(&[]);
 
-    if allow_actor && hcfg.kind.has_classifier() && na > 0 && !other.actor_w.is_empty() {
+    if allow_actor && hcfg.kind.has_actor_linear() && na > 0 && !other.actor_w.is_empty() {
         let (alpha_a, _) = blend_alpha_and_deriv(u_actor, exact);
         for c in 0..na {
             let off = c.saturating_mul(fdim);
@@ -1307,7 +1370,7 @@ pub fn head_blend_backward_other_bank(
     let mut g_ua = 0.0_f32;
     let mut g_ur = 0.0_f32;
 
-    if allow_actor && hcfg.kind.has_classifier() && na > 0 && !logit_errs.is_empty() && !other.actor_w.is_empty() {
+    if allow_actor && hcfg.kind.has_actor_linear() && na > 0 && !logit_errs.is_empty() && !other.actor_w.is_empty() {
         let (alpha_a, d_alpha_a) = blend_alpha_and_deriv(u_actor, exact);
         let mut dot_l = 0.0_f32;
         for c in 0..na {
@@ -1400,6 +1463,159 @@ pub fn update_bank_blending_rmsprop(
         let g = sanitize_f32(total_get_copy(g_slice, b, 0.0) * grad_scale);
         if let (Some(p), Some(v)) = (u_slice.get_mut(b), v_slice.get_mut(b)) {
             rmsprop_step(p, v, g, lr, wd, 6.0, exact);
+        }
+    }
+}
+
+// ============================================================================
+// M4-A: ContinuousActorCritic (Rational Cauchy Policy + Conditional OU Process)
+// ============================================================================
+
+/// Algebraic zero-trig `Cauchy(0, 1)` sampler via uniform unit-disk ratio `u2 / u1` (`0% tan`).
+#[axiom_zero]
+#[inline]
+pub fn cauchy_sample_unit(rng: &mut u64) -> f32 {
+    for _ in 0..8 {
+        let u1 = rand_signed_f32(rng);
+        let u2 = rand_signed_f32(rng);
+        let r2 = sanitize_f32(u1 * u1 + u2 * u2);
+        if r2 > 1e-6 && r2 <= 1.0 && u1.abs() > 1e-4 {
+            return total_clamp_f32(total_div_f32(u2, u1, 0.0), -12.0, 12.0);
+        }
+    }
+    let u = total_clamp_f32(rand_signed_f32(rng), -0.95, 0.95);
+    let den = (1.0 - u * u).max(0.05);
+    total_clamp_f32(total_div_f32(2.0 * u, den, 0.0), -12.0, 12.0)
+}
+
+/// Pure analytical Cauchy/Gaussian score & kernel evaluator for `(z, s, prev_ou, a_raw)`.
+/// Returns `(kernel, mu_cond, sig_innov, dlogk_dz, dlogk_ds, sig_j, dsig_ds)`.
+#[axiom_zero]
+#[inline]
+pub fn eval_continuous_cauchy_kernel_and_grads(
+    z: f32,
+    s: f32,
+    prev_ou: f32,
+    a_raw: f32,
+    rho_raw: f32,
+    exact: bool,
+    use_gaussian_score_ctrl: bool,
+) -> (f32, f32, f32, f32, f32, f32, f32) {
+    let (mu, dmu_dz) = rational_sat_and_deriv(z, exact);
+    let (rp, drp_ds) = rational_pos_and_deriv(s);
+    let raw_sig = sanitize_f32(0.5 * rp);
+    let sig_j = total_clamp_f32(raw_sig, 0.05, 1.0);
+    let dsig_ds = if raw_sig > 0.05 && raw_sig < 1.0 {
+        sanitize_f32(0.5 * drp_ds)
+    } else {
+        0.0
+    };
+    let rho = total_clamp_f32(rho_raw, 0.0, 0.95);
+    let kappa = if rho > 1e-6 {
+        sqrt_newton_f32((1.0 - rho * rho).max(0.05))
+    } else {
+        1.0
+    };
+    let sig_innov = sanitize_f32(kappa * sig_j).max(0.02);
+    let mu_cond = sanitize_f32(mu + rho * sanitize_f32(prev_ou));
+    let delta = sanitize_f32(sanitize_f32(a_raw) - mu_cond);
+    let sig2 = sanitize_f32(sig_innov * sig_innov);
+    let d2 = sanitize_f32(delta * delta);
+    let den = sanitize_f32(sig2 + d2);
+    let kernel = total_div_f32(sig_innov, den, 0.0);
+
+    let (score_mu, score_sig_innov) = if !use_gaussian_score_ctrl {
+        let sm = total_div_f32(2.0 * delta, den, 0.0);
+        let ss = total_div_f32(d2 - sig2, sanitize_f32(sig_innov * den), 0.0);
+        (sm, ss)
+    } else {
+        let sm = total_clamp_f32(total_div_f32(delta, sig2, 0.0), -25.0, 25.0);
+        let ss = total_clamp_f32(
+            total_div_f32(d2 - sig2, sanitize_f32(sig2 * sig_innov), 0.0),
+            -25.0,
+            25.0,
+        );
+        (sm, ss)
+    };
+
+    let dlogk_dz = sanitize_f32(score_mu * dmu_dz);
+    let d_sig_innov_ds = if kappa * sig_j > 0.02 {
+        sanitize_f32(kappa * dsig_ds)
+    } else {
+        0.0
+    };
+    let dlogk_ds = sanitize_f32(score_sig_innov * d_sig_innov_ds);
+    (kernel, mu_cond, sig_innov, dlogk_dz, dlogk_ds, sig_j, dsig_ds)
+}
+
+/// Samples or evaluates continuous actions `a_exec in [-1, 1]^{action_dim}` via Cauchy + OU,
+/// updates `cont_ou_state`, writes `cont_act_raw`, `cont_act_exec`, `logit_errs`, and
+/// accumulates `d log pi / ds_j` into `e_cont_log_sigma` when `train && enable_rl_traces`.
+#[axiom_zero]
+#[allow(clippy::too_many_arguments)]
+pub fn continuous_cauchy_step(
+    hcfg: &HeadConfig,
+    exact: bool,
+    train: bool,
+    rng: &mut u64,
+    logits: &[f32],
+    cont_log_sigma: &[f32],
+    cont_ou_state: &mut [f32],
+    cont_act_raw: &mut [f32],
+    cont_act_exec: &mut [f32],
+    logit_errs: &mut [f32],
+    e_cont_log_sigma: &mut [f32],
+) {
+    let na = hcfg.sanitized_action_dim();
+    let rho = total_clamp_f32(hcfg.ou_rho, 0.0, 0.95);
+    for j in 0..na {
+        let z = total_get_copy(logits, j, 0.0);
+        let s = total_get_copy(cont_log_sigma, j, 0.0);
+        let prev_ou = total_get_copy(cont_ou_state, j, 0.0);
+        let (mu, _) = rational_sat_and_deriv(z, exact);
+        let (rp, _) = rational_pos_and_deriv(s);
+        let sig_j = total_clamp_f32(0.5 * rp, 0.05, 1.0);
+        let kappa = if rho > 1e-6 {
+            sqrt_newton_f32((1.0 - rho * rho).max(0.05))
+        } else {
+            1.0
+        };
+        let sig_innov = sanitize_f32(kappa * sig_j).max(0.02);
+        let (a_raw, next_ou) = if train {
+            let c = cauchy_sample_unit(rng);
+            let innov = sanitize_f32(sig_innov * c);
+            let mu_cond = sanitize_f32(mu + rho * sanitize_f32(prev_ou));
+            (
+                sanitize_f32(mu_cond + innov),
+                total_clamp_f32(rho * sanitize_f32(prev_ou) + innov, -2.0, 2.0),
+            )
+        } else {
+            (mu, 0.0)
+        };
+        let a_exec = total_clamp_f32(a_raw, -1.0, 1.0);
+        let _ = total_set(cont_ou_state, j, next_ou);
+        let _ = total_set(cont_act_raw, j, a_raw);
+        let _ = total_set(cont_act_exec, j, a_exec);
+
+        if train {
+            let (_, _, _, dlogk_dz, dlogk_ds, _, _) = eval_continuous_cauchy_kernel_and_grads(
+                z,
+                s,
+                prev_ou,
+                a_raw,
+                rho,
+                exact,
+                hcfg.use_gaussian_score_ctrl,
+            );
+            let _ = total_set(logit_errs, j, total_clamp_f32(dlogk_dz, -16.0, 16.0));
+            let old_e = total_get_copy(e_cont_log_sigma, j, 0.0);
+            let _ = total_set(
+                e_cont_log_sigma,
+                j,
+                total_clamp_f32(old_e + dlogk_ds, -16.0, 16.0),
+            );
+        } else {
+            let _ = total_set(logit_errs, j, 0.0);
         }
     }
 }

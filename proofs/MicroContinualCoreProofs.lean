@@ -8835,6 +8835,224 @@ theorem step140_fractional_cayley_power_and_powerlaw_kernel
          ⟨hP0_gt, hP1_gt, hP2_gt, hP3_gt, hP4_gt, hP5_gt, hP6_gt, hP_sum, ⟨hpt_re, hpt_eps⟩, hdpm0, hdpm1, hdpm2, hdpm3, hdpm4, hdpm5, hdpm6⟩,
          ⟨hdtau_gt, hdtau_gap, hrec_lo, hrec_hi, hy_lo, hy_hi⟩⟩
 
+-- Step 141 (`ContinuousActorCritic` v0.6.0 M4-A):
+--   Algebraic foundation of the rational Cauchy continuous policy, outlier-redescending score,
+--   even/odd score symmetries, rational `z / sqrt(1 + z^2)` mean saturation, and OU variance bracket.
+private def e_s141_den : BExpr := .add (.mul (.var 0) (.var 0)) (.mul (.var 2) (.var 2))
+private def e_s141_delta : BExpr := .sub (.var 3) (.var 1)
+private def e_s141_kd_den_mu : BExpr × BExpr :=
+  let ddelta := dSubE (.var 3, .zero) (.var 1, .one)
+  dAddE (.mul (.var 0) (.var 0), .zero) (dMulE ddelta ddelta)
+private def e_s141_kmu_L : BExpr × BExpr :=
+  dMulE e_s141_kd_den_mu
+    (.mul (.var 0) (.add (.mul (.var 0) (.var 0)) (.mul e_s141_delta e_s141_delta)),
+     .mul (.nat 2) (.mul (.var 0) e_s141_delta))
+private def e_s141_kmu_R : BExpr × BExpr :=
+  dMulE (.mul (.add (.mul (.var 0) (.var 0)) (.mul e_s141_delta e_s141_delta))
+              (.add (.mul (.var 0) (.var 0)) (.mul e_s141_delta e_s141_delta)), .zero)
+        (.var 0, .zero)
+private def e_s141_kd_den_sig : BExpr × BExpr :=
+  let ds := (.var 0, .one)
+  dAddE (dMulE ds ds) (.mul e_s141_delta e_s141_delta, .zero)
+private def e_s141_ksig_L : BExpr × BExpr :=
+  dMulE e_s141_kd_den_sig
+    (.mul (.var 0) (.add (.mul (.var 0) (.var 0)) (.mul e_s141_delta e_s141_delta)),
+     .sub (.mul e_s141_delta e_s141_delta) (.mul (.var 0) (.var 0)))
+private def e_s141_ksig_R : BExpr × BExpr :=
+  dMulE (.mul (.add (.mul (.var 0) (.var 0)) (.mul e_s141_delta e_s141_delta))
+              (.add (.mul (.var 0) (.var 0)) (.mul e_s141_delta e_s141_delta)), .zero)
+        (.var 0, .one)
+
+private theorem p_s141_kmu_re : e_s141_kmu_L.1.norm = e_s141_kmu_R.1.norm := rfl
+private theorem p_s141_kmu_eps : e_s141_kmu_L.2.norm = e_s141_kmu_R.2.norm := rfl
+private theorem p_s141_ksig_re : e_s141_ksig_L.1.norm = e_s141_ksig_R.1.norm := rfl
+private theorem p_s141_ksig_eps : e_s141_ksig_L.2.norm = e_s141_ksig_R.2.norm := rfl
+
+private theorem p_s141_bound_lo :
+    (BExpr.sub (BExpr.add (.mul (.var 0) (.var 0)) (.mul (.var 1) (.var 1)))
+               (.neg (.mul (.nat 2) (.mul (.var 0) (.var 1))))).norm =
+    (BExpr.mul (.add (.var 0) (.var 1)) (.add (.var 0) (.var 1))).norm := rfl
+
+private theorem p_s141_bound_hi :
+    (BExpr.sub (BExpr.add (.mul (.var 0) (.var 0)) (.mul (.var 1) (.var 1)))
+               (.mul (.nat 2) (.mul (.var 0) (.var 1)))).norm =
+    (BExpr.mul (.sub (.var 0) (.var 1)) (.sub (.var 0) (.var 1))).norm := rfl
+
+private theorem p_s141_score_odd :
+    (BExpr.mul (.nat 2) (.mul (.var 0) (.neg (.var 1)))).norm =
+    (BExpr.neg (.mul (.nat 2) (.mul (.var 0) (.var 1)))).norm := rfl
+
+private theorem p_s141_score_even :
+    (BExpr.sub (.mul (.neg (.var 1)) (.neg (.var 1))) (.mul (.var 0) (.var 0))).norm =
+    (BExpr.sub (.mul (.var 1) (.var 1)) (.mul (.var 0) (.var 0))).norm := rfl
+
+private def e_s141_sat_L : BExpr × BExpr :=
+  dMulE (.mul (.var 1) (.var 1), .var 0) (.mul (.var 0) (.mul (.var 1) (.var 1)), .one)
+private def e_s141_sat_R_num : BExpr × BExpr :=
+  dMulE (.var 0, .one) (.mul (.add .one (.mul (.var 0) (.var 0))) (.mul (.var 1) (.var 1)), .zero)
+private def e_s141_sat_re_eq : BExpr × BExpr :=
+  (.mul (.var 0) (.mul (.mul (.var 1) (.var 1)) (.mul (.var 1) (.var 1))),
+   .mul (.var 0) (.mul (.add .one (.mul (.var 0) (.var 0))) (.mul (.var 1) (.var 1))))
+
+private theorem p_s141_sat_re : e_s141_sat_L.1.norm = e_s141_sat_re_eq.1.norm := rfl
+private theorem p_s141_sat_eps :
+    e_s141_sat_L.2.norm =
+    (BExpr.mul (.add .one (.mul (.var 0) (.var 0))) (.mul (.var 1) (.var 1))).norm := rfl
+
+private theorem p_s141_diff_sq :
+    (BExpr.mul (.sub (.var 1) (.var 0)) (.add (.var 1) (.var 0))).norm =
+    (BExpr.sub (.mul (.var 1) (.var 1)) (.mul (.var 0) (.var 0))).norm := rfl
+
+theorem step141_rational_continuous_cauchy_actor (sig mu a z r : Balance)
+    (hsig : BalGtZero sig)
+    (hr2 : BalanceEquiv (bsq r) (balance_add bone (bsq z))) :
+    let delta := balance_sub a mu
+    let den := balance_add (bsq sig) (bsq delta)
+    let p_mu := balance_mul (balOfNat 2) (balance_mul sig delta)
+    let p_sig := balance_sub (bsq delta) (bsq sig)
+    -- Dual derivatives of K(mu, sig; a) = sig / (sig^2 + (a - mu)^2) wrt mu and sig
+    let delta_d_mu := dual_sub (dual_const a) (dual_var mu)
+    let den_d_mu := dual_add (dual_const (bsq sig)) (dual_mul delta_d_mu delta_d_mu)
+    let kd_mu_L := dual_mul den_d_mu ⟨balance_mul sig den, p_mu⟩
+    let kd_mu_R := dual_mul (dual_const (balance_mul den den)) (dual_const sig)
+    let den_d_sig := dual_add (dual_mul (dual_var sig) (dual_var sig)) (dual_const (bsq delta))
+    let kd_sig_L := dual_mul den_d_sig ⟨balance_mul sig den, p_sig⟩
+    let kd_sig_R := dual_mul (dual_const (balance_mul den den)) (dual_var sig)
+    -- Rational saturation mu(z) = z / r with r^2 = 1 + z^2
+    let r2 := bsq r
+    let r4 := bsq r2
+    let sat_d_L := dual_mul ⟨r2, z⟩ ⟨balance_mul z r2, bone⟩
+    let sat_d_R := dual_mul (dual_var z) (dual_const r4)
+    -- Negated delta symmetries & OU variance bracket (rho = 17/20 = 0.85)
+    let neg_delta := balance_sub mu a
+    let ou_20 := bsq (balOfNat 20)
+    let ou_17 := bsq (balOfNat 17)
+    let ou_40 := bsq (balOfNat 40)
+    let ou_60 := bsq (balOfNat 60)
+    let ou_lo_sq := balance_add (bsq (balOfNat 21)) (bsq (balOfNat 34))
+    let ou_hi_sq := balance_add (bsq (balOfNat 32)) (bsq (balOfNat 51))
+    -- (1) Cauchy denominator positivity
+    (BalGtZero den ∧ BalLe (bsq sig) den) ∧
+    -- (2) Exact DualBalance Cauchy kernel derivatives (mu and sig)
+    (DualEquiv kd_mu_L kd_mu_R ∧ DualEquiv kd_sig_L kd_sig_R) ∧
+    -- (3) Outlier-redescending global bound |2 * sig * delta| <= sig^2 + delta^2
+    (BalLe (balance_neg den) p_mu ∧ BalLe p_mu den) ∧
+    -- (4) Odd/even score symmetries and rational saturation z/sqrt(1+z^2) strictly bounded & diff
+    (BalanceEquiv (balance_mul (balOfNat 2) (balance_mul sig neg_delta)) (balance_neg p_mu) ∧
+     BalanceEquiv (balance_sub (bsq neg_delta) (bsq sig)) p_sig ∧
+     BalGtZero (balance_sub (bsq r) (bsq z)) ∧
+     BalanceEquiv (balance_mul (balance_sub r z) (balance_add r z)) bone ∧
+     DualEquiv sat_d_L sat_d_R) ∧
+    -- (5) Variance-matched OU bracket: 1 - rho^2 = 111/400 > 0, 0.525^2 + 0.85^2 < 1 < (32/60)^2 + 0.85^2
+    (BalGtZero (balance_sub ou_20 ou_17) ∧
+     BalGtZero (balance_sub ou_40 ou_lo_sq) ∧
+     BalGtZero (balance_sub ou_hi_sq ou_60)) := by
+  dsimp only [bsq, dual_var, dual_const, dual_add, dual_sub, dual_mul, DualEquiv] at *
+  -- (1)
+  have hsig2_gt : BalGtZero (balance_mul sig sig) := bal_mul_gt_gt hsig hsig
+  have hden_gt : BalGtZero (balance_add (balance_mul sig sig) (balance_mul (balance_sub a mu) (balance_sub a mu))) :=
+    bal_add_gt_ge hsig2_gt (bal_sq_ge_zero (balance_sub a mu))
+  let env4 : Nat → Balance := fun | 0 => sig | 1 => mu | 2 => balance_sub a mu | 3 => a | _ => bzero
+  have hsig2_le_den : BalLe (balance_mul sig sig)
+      (balance_add (balance_mul sig sig) (balance_mul (balance_sub a mu) (balance_sub a mu))) :=
+    bal_ge_zero_of_equiv
+      (step24_balance_symm (bal_poly_eq env4
+        (.sub (.add (.mul (.var 0) (.var 0)) (.mul e_s141_delta e_s141_delta)) (.mul (.var 0) (.var 0)))
+        (.mul e_s141_delta e_s141_delta) rfl))
+      (bal_sq_ge_zero (balance_sub a mu))
+  -- (2)
+  have hkmu_re := bal_poly_eq env4 e_s141_kmu_L.1 e_s141_kmu_R.1 p_s141_kmu_re
+  have hkmu_eps := bal_poly_eq env4 e_s141_kmu_L.2 e_s141_kmu_R.2 p_s141_kmu_eps
+  have hksig_re := bal_poly_eq env4 e_s141_ksig_L.1 e_s141_ksig_R.1 p_s141_ksig_re
+  have hksig_eps := bal_poly_eq env4 e_s141_ksig_L.2 e_s141_ksig_R.2 p_s141_ksig_eps
+  -- (3)
+  let env2d : Nat → Balance := fun | 0 => sig | 1 => balance_sub a mu | _ => bzero
+  have hbound_lo : BalLe (balance_neg (balance_add (balance_mul sig sig) (balance_mul (balance_sub a mu) (balance_sub a mu))))
+      (balance_mul (balOfNat 2) (balance_mul sig (balance_sub a mu))) :=
+    bal_ge_zero_of_equiv
+      (step24_balance_symm (bal_poly_eq env2d
+        (.sub (.mul (.nat 2) (.mul (.var 0) (.var 1))) (.neg (.add (.mul (.var 0) (.var 0)) (.mul (.var 1) (.var 1)))))
+        (.mul (.add (.var 0) (.var 1)) (.add (.var 0) (.var 1))) rfl))
+      (bal_sq_ge_zero (balance_add sig (balance_sub a mu)))
+  have hbound_hi : BalLe (balance_mul (balOfNat 2) (balance_mul sig (balance_sub a mu)))
+      (balance_add (balance_mul sig sig) (balance_mul (balance_sub a mu) (balance_sub a mu))) :=
+    bal_ge_zero_of_equiv
+      (step24_balance_symm (bal_poly_eq env2d
+        (.sub (.add (.mul (.var 0) (.var 0)) (.mul (.var 1) (.var 1))) (.mul (.nat 2) (.mul (.var 0) (.var 1))))
+        (.mul (.sub (.var 0) (.var 1)) (.sub (.var 0) (.var 1))) rfl))
+      (bal_sq_ge_zero (balance_sub sig (balance_sub a mu)))
+  -- (4)
+  have hodd : BalanceEquiv
+      (balance_mul (balOfNat 2) (balance_mul sig (balance_sub mu a)))
+      (balance_neg (balance_mul (balOfNat 2) (balance_mul sig (balance_sub a mu)))) :=
+    bal_poly_eq env4
+      (.mul (.nat 2) (.mul (.var 0) (.sub (.var 1) (.var 3))))
+      (.neg (.mul (.nat 2) (.mul (.var 0) e_s141_delta))) rfl
+  have heven : BalanceEquiv
+      (balance_sub (balance_mul (balance_sub mu a) (balance_sub mu a)) (balance_mul sig sig))
+      (balance_sub (balance_mul (balance_sub a mu) (balance_sub a mu)) (balance_mul sig sig)) :=
+    bal_poly_eq env4
+      (.sub (.mul (.sub (.var 1) (.var 3)) (.sub (.var 1) (.var 3))) (.mul (.var 0) (.var 0)))
+      (.sub (.mul e_s141_delta e_s141_delta) (.mul (.var 0) (.var 0))) rfl
+  let env_zr : Nat → Balance := fun | 0 => z | 1 => r | _ => bzero
+  have hr2mz2 : BalanceEquiv (balance_sub (balance_mul r r) (balance_mul z z)) bone :=
+    step24_balance_trans
+      (bal_sub_congr hr2 (step24_balance_refl (balance_mul z z)))
+      (bal_poly_eq env_zr (.sub (.add .one (.mul (.var 0) (.var 0))) (.mul (.var 0) (.var 0))) .one rfl)
+  have hr2mz2_gt : BalGtZero (balance_sub (balance_mul r r) (balance_mul z z)) :=
+    bal_gt_zero_of_equiv (step24_balance_symm hr2mz2) bone_gt_zero
+  have hdiff_sq : BalanceEquiv (balance_mul (balance_sub r z) (balance_add r z)) bone :=
+    step24_balance_trans
+      (bal_poly_eq env_zr (.mul (.sub (.var 1) (.var 0)) (.add (.var 1) (.var 0)))
+        (.sub (.mul (.var 1) (.var 1)) (.mul (.var 0) (.var 0))) p_s141_diff_sq)
+      hr2mz2
+  let r2 := balance_mul r r
+  let r4 := balance_mul r2 r2
+  have hsat_re : BalanceEquiv
+      (balance_mul r2 (balance_mul z r2))
+      (balance_mul z r4) :=
+    bal_poly_eq env_zr
+      (.mul (.mul (.var 1) (.var 1)) (.mul (.var 0) (.mul (.var 1) (.var 1))))
+      (.mul (.var 0) (.mul (.mul (.var 1) (.var 1)) (.mul (.var 1) (.var 1)))) rfl
+  have hsat_eps : BalanceEquiv
+      (balance_add (balance_mul r2 bone) (balance_mul z (balance_mul z r2)))
+      (balance_add (balance_mul z bzero) (balance_mul bone r4)) :=
+    step24_balance_trans
+      (bal_poly_eq env_zr
+        (.add (.mul (.mul (.var 1) (.var 1)) .one) (.mul (.var 0) (.mul (.var 0) (.mul (.var 1) (.var 1)))))
+        (.mul (.mul (.var 1) (.var 1)) (.add .one (.mul (.var 0) (.var 0)))) rfl)
+      (step24_balance_trans
+        (bal_mul_congr (step24_balance_refl r2) (step24_balance_symm hr2))
+        (bal_poly_eq env_zr
+          (.mul (.mul (.var 1) (.var 1)) (.mul (.var 1) (.var 1)))
+          (.add (.mul (.var 0) .zero) (.mul .one (.mul (.mul (.var 1) (.var 1)) (.mul (.var 1) (.var 1))))) rfl))
+  -- (5)
+  let env0 : Nat → Balance := fun _ => bzero
+  have hou_gap : BalGtZero (balance_sub (balance_mul (balOfNat 20) (balOfNat 20)) (balance_mul (balOfNat 17) (balOfNat 17))) :=
+    bal_gt_zero_of_equiv
+      (step24_balance_symm (bal_poly_eq env0 (.sub (.mul (.nat 20) (.nat 20)) (.mul (.nat 17) (.nat 17))) (.nat 111) rfl))
+      (balOfNat_succ_gt_zero 110)
+  have hou_lo : BalGtZero (balance_sub (balance_mul (balOfNat 40) (balOfNat 40))
+      (balance_add (balance_mul (balOfNat 21) (balOfNat 21)) (balance_mul (balOfNat 34) (balOfNat 34)))) :=
+    bal_gt_zero_of_equiv
+      (step24_balance_symm (bal_poly_eq env0
+        (.sub (.mul (.nat 40) (.nat 40)) (.add (.mul (.nat 21) (.nat 21)) (.mul (.nat 34) (.nat 34))))
+        (.nat 3) rfl))
+      (balOfNat_succ_gt_zero 2)
+  have hou_hi : BalGtZero (balance_sub
+      (balance_add (balance_mul (balOfNat 32) (balOfNat 32)) (balance_mul (balOfNat 51) (balOfNat 51)))
+      (balance_mul (balOfNat 60) (balOfNat 60))) :=
+    bal_gt_zero_of_equiv
+      (step24_balance_symm (bal_poly_eq env0
+        (.sub (.add (.mul (.nat 32) (.nat 32)) (.mul (.nat 51) (.nat 51))) (.mul (.nat 60) (.nat 60)))
+        (.nat 25) rfl))
+      (balOfNat_succ_gt_zero 24)
+  exact ⟨⟨hden_gt, hsig2_le_den⟩,
+         ⟨⟨hkmu_re, hkmu_eps⟩, ⟨hksig_re, hksig_eps⟩⟩,
+         ⟨hbound_lo, hbound_hi⟩,
+         ⟨hodd, heven, hr2mz2_gt, hdiff_sq, ⟨hsat_re, hsat_eps⟩⟩,
+         ⟨hou_gap, hou_lo, hou_hi⟩⟩
+
 end PosNat
 end Foundations
 
@@ -8915,4 +9133,5 @@ open Foundations.PosNat
 #print axioms step138_lyapunov_gate_and_rational_lk_balance
 #print axioms step139_fractional_dim_gate_and_unitarity
 #print axioms step140_fractional_cayley_power_and_powerlaw_kernel
+#print axioms step141_rational_continuous_cauchy_actor
 #print axioms step142_rational_quat_retraction_isometry

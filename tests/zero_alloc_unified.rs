@@ -413,3 +413,30 @@ fn test_poc7a_m3_predict_class_readonly_high_dim_zero_heap_allocations() {
         "H-4 regression: max_banks=70 hot path allocated on heap!"
     );
 }
+
+#[test]
+fn test_m4a_continuous_rl_zero_heap_allocations() {
+    let cfg = EngineConfig::continuous_rl(2, 4, 4, 7011);
+    let mut eng = DynamicEngine::new(cfg);
+    eng.start_episode();
+    let x = [0.25_f32, -0.5, 0.3, -0.1];
+    let mut act = [0.0_f32; 2];
+
+    ALLOC_COUNT.store(0, Ordering::SeqCst);
+    set_tracking(true);
+    for t in 0..40usize {
+        let v = eng.decide_continuous_rl(&x, &mut act, true, false, true);
+        assert!(v.is_finite());
+        eng.observe_rl_reward(0.2, &x, (t % 10) == 9, true);
+        if (t % 10) == 9 {
+            let _ = eng.end_episode_score(0.75, true);
+            eng.start_episode();
+        }
+    }
+    set_tracking(false);
+    let count = ALLOC_COUNT.load(Ordering::SeqCst);
+    assert_eq!(
+        count, 0,
+        "M4-A regression: ContinuousActorCritic hot path performed {count} heap allocations!"
+    );
+}

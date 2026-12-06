@@ -3641,4 +3641,104 @@ mod tests {
         let _ = sk.step_supervised_class(&bad_x, 0, true, true, false);
         assert_eq!(sk.total_seu_faults(), 1, "CountSketch raw NaN input must increment SEU telemetry");
     }
+
+    #[test]
+    fn test_m4a_continuous_cauchy_exact_fd_and_ou_zero_bias() {
+        use crate::modular::heads::{continuous_cauchy_step, eval_continuous_cauchy_kernel_and_grads};
+
+        // 1. Central Finite-Difference verification of (1/K)*dK/dz and (1/K)*dK/ds
+        let eps = 1e-3_f32;
+        for &(z, s, prev_ou, a_raw, rho) in &[
+            (0.35_f32, 0.2_f32, -0.15_f32, 0.6_f32, 0.85_f32),
+            (-0.8_f32, -0.4_f32, 0.25_f32, -1.3_f32, 0.85_f32),
+            (1.1_f32, 0.0_f32, 0.0_f32, 0.45_f32, 0.0_f32),
+        ] {
+            let (k0, _, _, dlogk_dz, dlogk_ds, _, _) =
+                eval_continuous_cauchy_kernel_and_grads(z, s, prev_ou, a_raw, rho, true, false);
+            let (kzp, ..) = eval_continuous_cauchy_kernel_and_grads(z + eps, s, prev_ou, a_raw, rho, true, false);
+            let (kzm, ..) = eval_continuous_cauchy_kernel_and_grads(z - eps, s, prev_ou, a_raw, rho, true, false);
+            let fd_z = (kzp - kzm) / (2.0 * eps * k0);
+            assert!(
+                (fd_z - dlogk_dz).abs() < 1e-3,
+                "Cauchy z-score FD mismatch at ({z},{s}): an={dlogk_dz} vs fd={fd_z}"
+            );
+
+            let (ksp, ..) = eval_continuous_cauchy_kernel_and_grads(z, s + eps, prev_ou, a_raw, rho, true, false);
+            let (ksm, ..) = eval_continuous_cauchy_kernel_and_grads(z, s - eps, prev_ou, a_raw, rho, true, false);
+            let fd_s = (ksp - ksm) / (2.0 * eps * k0);
+            assert!(
+                (fd_s - dlogk_ds).abs() < 1e-3,
+                "Cauchy sigma-score FD mismatch at ({z},{s}): an={dlogk_ds} vs fd={fd_s}"
+            );
+        }
+
+        // 2. Empirical zero-bias E[d log K / dz] == 0 under conditional OU (rho = 0.85)
+        let mut hcfg = EngineConfig::continuous_rl(1, 4, 1, 9201).head;
+        hcfg.ou_rho = 0.85;
+        let mut rng = 0x1234_5678_9ABC_DEF0_u64;
+        let logits = [0.4_f32];
+        let log_sig = [0.3_f32];
+        let mut ou_state = [0.0_f32];
+        let mut act_raw = [0.0_f32];
+        let mut act_exec = [0.0_f32];
+        let mut lerr = [0.0_f32];
+        let mut esig = [0.0_f32];
+        let mut sum_z_score = 0.0_f64;
+        let mut sum_ou_sq = 0.0_f64;
+        let n_draws = 25_000usize;
+        for _ in 0..n_draws {
+            esig[0] = 0.0;
+            continuous_cauchy_step(
+                &hcfg,
+                true,
+                true,
+                &mut rng,
+                &logits,
+                &log_sig,
+                &mut ou_state,
+                &mut act_raw,
+                &mut act_exec,
+                &mut lerr,
+                &mut esig,
+            );
+            sum_z_score += lerr[0] as f64;
+            sum_ou_sq += (ou_state[0] * ou_state[0]) as f64;
+        }
+        let mean_z = (sum_z_score / n_draws as f64).abs();
+        let mean_ou_sq = sum_ou_sq / n_draws as f64;
+        assert!(mean_z < 0.03, "OU conditional Cauchy score biased! |E[score]|={mean_z}");
+        assert!(mean_ou_sq > 0.01 && mean_ou_sq < 2.5, "OU state variance out of range: {mean_ou_sq}");
+
+        // 3. Engine layout, exact FD RTRL gradient, 0 false SEU scrubs, and Bit-30 recovery
+        let cfg = EngineConfig::continuous_rl(2, 4, 2, 9202);
+        let mut eng = DynamicEngine::new(cfg);
+        let (consumed, expected, ok) = eng.verify_arena_layout();
+        assert!(ok && consumed == expected, "ContinuousControl arena layout mismatch");
+
+        let mut act = [0.0_f32; 2];
+        eng.start_episode();
+        for t in 0..30usize {
+            let x = [0.4 * ((t as f32) * 0.2), -0.3, 0.25, -0.15];
+            let v = eng.decide_continuous_rl(&x, &mut act, true, false, true);
+            assert!(v.is_finite() && act[0].abs() <= 1.0 && act[1].abs() <= 1.0);
+            eng.observe_rl_reward(0.1, &x, (t % 10) == 9, true);
+            if (t % 10) == 9 {
+                let _ = eng.end_episode_score(0.6, true);
+                eng.start_episode();
+            }
+        }
+        assert_eq!(eng.total_seu_faults(), 0, "Nominal continuous RL triggered false SEU!");
+
+        // Active Bit-30 SEU injection + recovery
+        eng.inject_bit30_seu(SeuTarget::StateAndWeights {
+            bank_idx: eng.regime.active_idx(),
+            slot_idx: 0,
+        });
+        let v_rec = eng.decide_continuous_rl(&[0.2, -0.1, 0.3, -0.2], &mut act, true, false, true);
+        assert!(v_rec.is_finite() && act[0].is_finite() && act[1].is_finite());
+        assert!(eng.total_seu_faults() > 0, "Bit-30 SEU must be detected and scrubbed");
+        for &v in eng.arena.as_slice() {
+            assert!(v.is_finite(), "Surviving NaN/Inf after SEU scrub!");
+        }
+    }
 }

@@ -12,11 +12,12 @@
 //! - Full `FaultInjectable` and `XRayTelemetry` implementations.
 
 use axiom_zero::{
-    axiom_zero, sanitize_f32, total_div_f32, total_div_unit_shifted_f32, total_get_copy, total_set,
+    axiom_zero, sanitize_f32, total_clamp_f32, total_div_f32, total_div_unit_shifted_f32,
+    total_get_copy, total_set,
 };
 
-use crate::algebra::{nlms_step, rmsprop_step, scrub_slice_seu};
-use crate::math::{fast_dot, fast_scale, rand_unit_f32, splitmix64};
+use crate::algebra::{nlms_step, rational_sat_and_deriv, rmsprop_step, scrub_slice_seu};
+use crate::math::{fast_dot, fast_scale, rand_unit_f32, rational_pos_and_deriv, splitmix64};
 use crate::modular::arena::{ArenaCursorMut, ArenaCursorRef, DynamicArena, FloatArena, StaticArena};
 use crate::modular::backbone::{
     apply_backbone_rmsprop_soa, assemble_gated_features_soa, backward_adapter_and_rtrl_soa,
@@ -29,9 +30,9 @@ use crate::modular::config::{
     required_rollout_floats, EngineConfig, HeadKind, MODULAR_NUM_BANDS, MODULAR_PT_SCALES,
 };
 use crate::modular::heads::{
-    bank_blend_eligible, fill_p4_logprob_grads_masked, head_backward_to_feat,
-    head_blend_accumulate_other_bank, head_blend_backward_other_bank, head_forward_into,
-    masked_argmax, rational_probs_p4_masked_into, update_bank_blending_rmsprop,
+    bank_blend_eligible, continuous_cauchy_step, fill_p4_logprob_grads_masked,
+    head_backward_to_feat, head_blend_accumulate_other_bank, head_blend_backward_other_bank,
+    head_forward_into, masked_argmax, rational_probs_p4_masked_into, update_bank_blending_rmsprop,
     update_classifier_head, update_multi_reg_head, update_proto_metric_head, BankWeightsMut,
     BankWeightsRef, HeadOptScratchMut,
 };
@@ -150,6 +151,10 @@ pub struct WorkspaceViewMut<'a> {
     pub logit_errs: &'a mut [f32],
     pub reg_pred: &'a mut [f32],
     pub reg_errs: &'a mut [f32],
+    // M4-A optional ContinuousActorCritic I/O & OU residual buffers (0 floats when disabled)
+    pub cont_ou_state: &'a mut [f32],
+    pub cont_act_raw: &'a mut [f32],
+    pub cont_act_exec: &'a mut [f32],
     // RTRL sensitivities & instant backbone grads
     pub sens: RtrlSensViewMut<'a>,
     pub g_bb: BackboneGradViewMut<'a>,
@@ -162,6 +167,7 @@ pub struct WorkspaceViewMut<'a> {
     pub e_bb: BackboneGradViewMut<'a>,
     pub e_actor_w: &'a mut [f32],
     pub e_actor_b: &'a mut [f32],
+    pub e_cont_log_sigma: &'a mut [f32],
     pub e_reg_w: &'a mut [f32],
     pub e_reg_b: &'a mut [f32],
     pub e_blend_actor_u: &'a mut [f32],
@@ -272,7 +278,7 @@ impl<'a> WorkspaceViewMut<'a> {
         let tl_d_b2_z = cur.take(tl_n2);
 
         let bb_n = cfg.active_blend_banks();
-        let ba = if bb_n > 0 && cfg.head.kind.has_classifier() { bb_n } else { 0 };
+        let ba = if bb_n > 0 && cfg.head.kind.has_actor_linear() { bb_n } else { 0 };
         let br = if bb_n > 0 && cfg.head.kind.has_reg() { bb_n } else { 0 };
         let blend_other_logits = cur.take(if ba > 0 { bb_n.saturating_mul(na) } else { 0 });
         let blend_other_reg = cur.take(if br > 0 { bb_n.saturating_mul(k_reg) } else { 0 });
@@ -285,6 +291,10 @@ impl<'a> WorkspaceViewMut<'a> {
         let logit_errs = cur.take(na);
         let reg_pred = cur.take(k_reg);
         let reg_errs = cur.take(k_reg);
+        let cont_n = if cfg.head.kind.has_continuous_actor() { na } else { 0 };
+        let cont_ou_state = cur.take(cont_n);
+        let cont_act_raw = cur.take(cont_n);
+        let cont_act_exec = cur.take(cont_n);
 
         let sens = RtrlSensViewMut::carve(cur, &cfg.backbone, ein);
         let g_bb = BackboneGradViewMut::carve(cur, &cfg.backbone, ein);
@@ -330,8 +340,9 @@ impl<'a> WorkspaceViewMut<'a> {
             };
             BackboneGradViewMut::carve(cur, &empty_bb, 0)
         };
-        let e_actor_w = cur.take(if rl && cfg.head.kind.has_classifier() { na.saturating_mul(fdim) } else { 0 });
-        let e_actor_b = cur.take(if rl && cfg.head.kind.has_classifier() { na } else { 0 });
+        let e_actor_w = cur.take(if rl && cfg.head.kind.has_actor_linear() { na.saturating_mul(fdim) } else { 0 });
+        let e_actor_b = cur.take(if rl && cfg.head.kind.has_actor_linear() { na } else { 0 });
+        let e_cont_log_sigma = cur.take(if rl && cfg.head.kind.has_continuous_actor() { na } else { 0 });
         let e_reg_w = cur.take(if rl && cfg.head.kind.has_reg() { k_reg.saturating_mul(fdim) } else { 0 });
         let e_reg_b = cur.take(if rl && cfg.head.kind.has_reg() { k_reg } else { 0 });
         let e_blend_actor_u = cur.take(if rl { ba } else { 0 });
@@ -421,6 +432,9 @@ impl<'a> WorkspaceViewMut<'a> {
             logit_errs,
             reg_pred,
             reg_errs,
+            cont_ou_state,
+            cont_act_raw,
+            cont_act_exec,
             sens,
             g_bb,
             e_gates,
@@ -431,6 +445,7 @@ impl<'a> WorkspaceViewMut<'a> {
             e_bb,
             e_actor_w,
             e_actor_b,
+            e_cont_log_sigma,
             e_reg_w,
             e_reg_b,
             e_blend_actor_u,
@@ -478,6 +493,10 @@ impl<'a> WorkspaceViewMut<'a> {
         self.e_bb.fill(0.0);
         self.e_actor_w.fill(0.0);
         self.e_actor_b.fill(0.0);
+        self.e_cont_log_sigma.fill(0.0);
+        self.cont_ou_state.fill(0.0);
+        self.cont_act_raw.fill(0.0);
+        self.cont_act_exec.fill(0.0);
         self.e_reg_w.fill(0.0);
         self.e_reg_b.fill(0.0);
         self.e_blend_actor_u.fill(0.0);
@@ -494,6 +513,7 @@ impl<'a> WorkspaceViewMut<'a> {
             self.e_bb.fill(0.0);
             self.e_actor_w.fill(0.0);
             self.e_actor_b.fill(0.0);
+            self.e_cont_log_sigma.fill(0.0);
             self.e_reg_w.fill(0.0);
             self.e_reg_b.fill(0.0);
             self.e_blend_actor_u.fill(0.0);
@@ -508,6 +528,7 @@ impl<'a> WorkspaceViewMut<'a> {
         self.e_bb.scale(decay);
         fast_scale(self.e_actor_w, decay);
         fast_scale(self.e_actor_b, decay);
+        fast_scale(self.e_cont_log_sigma, decay);
         fast_scale(self.e_reg_w, decay);
         fast_scale(self.e_reg_b, decay);
         fast_scale(self.e_blend_actor_u, decay);
@@ -517,6 +538,10 @@ impl<'a> WorkspaceViewMut<'a> {
     /// Scrubs 100% of every slice inside `WorkspaceViewMut` (`C5` + `M-1` fix: zero surviving NaNs anywhere,
     /// and thresholds strictly above operational clamps so `seu_guard = true` never false-positive wipes healthy steps!).
     pub fn scrub_seu(&mut self) -> u64 {
+        self.scrub_seu_for(false)
+    }
+
+    pub fn scrub_seu_for(&mut self, allow_neg_probs: bool) -> u64 {
         let mut f = 0u64;
         f = f.saturating_add(scrub_slice_seu(self.b0_x, 256.0, 0.0));
         f = f.saturating_add(scrub_slice_seu(self.b0_y, 256.0, 0.0));
@@ -596,8 +621,9 @@ impl<'a> WorkspaceViewMut<'a> {
         f = f.saturating_add(scrub_slice_seu(self.g_blend_actor_u, 1024.0, 0.0));
         f = f.saturating_add(scrub_slice_seu(self.g_blend_reg_u, 1024.0, 0.0));
         f = f.saturating_add(scrub_slice_seu(self.logits, 256.0, 0.0));
+        let min_prob = if allow_neg_probs { -2.0_f32 } else { 0.0_f32 };
         for v in self.probs.iter_mut() {
-            if !v.is_finite() || *v < 0.0 || *v > 2.0 {
+            if !v.is_finite() || *v < min_prob || *v > 2.0 {
                 *v = 0.0;
                 f = f.saturating_add(1);
             }
@@ -606,6 +632,9 @@ impl<'a> WorkspaceViewMut<'a> {
         f = f.saturating_add(scrub_slice_seu(self.logit_errs, 64.0, 0.0));
         f = f.saturating_add(scrub_slice_seu(self.reg_pred, 1e6, 0.0));
         f = f.saturating_add(scrub_slice_seu(self.reg_errs, 64.0, 0.0));
+        f = f.saturating_add(scrub_slice_seu(self.cont_ou_state, 4.0, 0.0));
+        f = f.saturating_add(scrub_slice_seu(self.cont_act_raw, 32.0, 0.0));
+        f = f.saturating_add(scrub_slice_seu(self.cont_act_exec, 2.0, 0.0));
         f = f.saturating_add(self.sens.scrub_seu());
         f = f.saturating_add(self.g_bb.scrub_seu(1024.0, 0.0, false));
         f = f.saturating_add(scrub_slice_seu(self.e_gates, 64.0, 0.0));
@@ -616,6 +645,7 @@ impl<'a> WorkspaceViewMut<'a> {
         f = f.saturating_add(self.e_bb.scrub_seu(64.0, 0.0, false));
         f = f.saturating_add(scrub_slice_seu(self.e_actor_w, 64.0, 0.0));
         f = f.saturating_add(scrub_slice_seu(self.e_actor_b, 64.0, 0.0));
+        f = f.saturating_add(scrub_slice_seu(self.e_cont_log_sigma, 64.0, 0.0));
         f = f.saturating_add(scrub_slice_seu(self.e_reg_w, 64.0, 0.0));
         f = f.saturating_add(scrub_slice_seu(self.e_reg_b, 64.0, 0.0));
         f = f.saturating_add(scrub_slice_seu(self.e_blend_actor_u, 64.0, 0.0));
@@ -651,6 +681,7 @@ pub struct WorkspaceViewRef<'a> {
     pub probs: &'a [f32],
     pub psis: &'a [f32],
     pub reg_pred: &'a [f32],
+    pub cont_act_exec: &'a [f32],
 }
 
 #[axiom_zero]
@@ -708,7 +739,7 @@ impl<'a> WorkspaceViewRef<'a> {
             0
         };
         let bb_n = cfg.active_blend_banks();
-        let ba = if bb_n > 0 && cfg.head.kind.has_classifier() { bb_n } else { 0 };
+        let ba = if bb_n > 0 && cfg.head.kind.has_actor_linear() { bb_n } else { 0 };
         let br = if bb_n > 0 && cfg.head.kind.has_reg() { bb_n } else { 0 };
         let blend_ws = if bb_n > 0 {
             let ol = if ba > 0 { bb_n.saturating_mul(na) } else { 0 };
@@ -724,6 +755,9 @@ impl<'a> WorkspaceViewRef<'a> {
         cur.skip(na); // logit_errs
         let reg_pred = cur.take(k_reg);
         cur.skip(k_reg); // reg_errs
+        let cont_n = if cfg.head.kind.has_continuous_actor() { na } else { 0 };
+        cur.skip(cont_n * 2); // cont_ou_state, cont_act_raw
+        let cont_act_exec = cur.take(cont_n);
 
         Self {
             b0_x,
@@ -751,6 +785,7 @@ impl<'a> WorkspaceViewRef<'a> {
             probs,
             psis,
             reg_pred,
+            cont_act_exec,
         }
     }
 }
@@ -2154,7 +2189,7 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
                         );
                     }
                 }
-                HeadKind::MultiReg => {}
+                HeadKind::MultiReg | HeadKind::ContinuousActorCritic => {}
             }
 
             // 4. Update backbone & gates via RTRL
@@ -2484,6 +2519,140 @@ impl<A: FloatArena, B: BankMetaStore> CayleyEngine<A, B> {
         self.decide_rl_masked(raw_x, Option::default(), train, inject_seu, seu_guard)
     }
 
+    /// Online continuous-action RL step (`ContinuousActorCritic`: rational Cauchy + OU policy).
+    /// Writes `a_exec in [-1, 1]^{action_dim}` into `out_action` and returns critic estimate `V(s)`.
+    pub fn decide_continuous_rl(
+        &mut self,
+        raw_x: &[f32],
+        out_action: &mut [f32],
+        train: bool,
+        inject_seu: bool,
+        seu_guard: bool,
+    ) -> f32 {
+        if train {
+            self.regime.set_active_domain(FeedbackDomain::Reinforcement);
+        }
+        let eff_train = train && !self.regime.is_probing();
+        if inject_seu {
+            let active = self.regime.active_idx();
+            self.inject_bit30_seu(SeuTarget::StateAndWeights { bank_idx: active, slot_idx: 0 });
+        }
+        if seu_guard {
+            let _ = self.scrub_all_seu();
+        }
+        let active = self.regime.active_idx();
+        let na = self.cfg.head.sanitized_action_dim();
+        let fdim = self.cfg.feat_dim();
+        let exact = self.cfg.backbone.exact_inv_sqrt;
+
+        let mut parts = carve_parts_mut(self.arena.as_mut_slice(), &self.cfg, active);
+        forward_parts(
+            &self.cfg,
+            active,
+            FeedbackDomain::Reinforcement,
+            self.regime.banks_slice(),
+            &mut self.input_meta,
+            &mut parts,
+            raw_x,
+            self.cfg.input.learn_norm && eff_train,
+            eff_train,
+            Option::default(),
+        );
+
+        let cur_critic = total_get_copy(parts.ws.reg_pred, 0, 0.0);
+        if eff_train && self.has_pending_step && self.has_pending_reward {
+            let td_prev = sanitize_f32(
+                self.pending_reward + self.cfg.head.gamma * cur_critic - self.last_critic_val,
+            )
+            .clamp(-4.0, 4.0);
+            apply_td_delta_parts(&self.cfg, &mut self.regime, active, &mut parts, td_prev);
+            self.regime.record_domain_train_step(FeedbackDomain::Reinforcement);
+            self.has_pending_reward = false;
+            refresh_heads_parts(
+                &self.cfg,
+                active,
+                FeedbackDomain::Reinforcement,
+                self.regime.banks_slice(),
+                &mut parts,
+                Option::default(),
+            );
+        }
+
+        let decay = if eff_train && self.cfg.head.enable_rl_traces {
+            sanitize_f32(self.cfg.head.gamma * self.cfg.head.trace_lambda).clamp(0.0, 0.98)
+        } else {
+            0.0
+        };
+        if eff_train && self.cfg.head.enable_rl_traces {
+            parts.ws.decay_eligibility(decay);
+        }
+
+        self.rng = splitmix64(self.rng);
+        let mut step_rng = self.rng;
+        let sample_train = eff_train;
+        continuous_cauchy_step(
+            &self.cfg.head,
+            exact,
+            sample_train,
+            &mut step_rng,
+            parts.ws.logits,
+            parts.bank_active.cont_log_sigma,
+            parts.ws.cont_ou_state,
+            parts.ws.cont_act_raw,
+            parts.ws.cont_act_exec,
+            parts.ws.logit_errs,
+            parts.ws.e_cont_log_sigma,
+        );
+        self.rng = step_rng;
+
+        copy_slice(parts.ws.cont_act_exec, out_action);
+        let new_critic = total_get_copy(parts.ws.reg_pred, 0, 0.0);
+        self.last_action = 0;
+        self.last_critic_val = new_critic;
+        self.has_pending_step = eff_train;
+
+        if eff_train && self.cfg.head.enable_rl_traces {
+            if !parts.ws.e_actor_w.is_empty() {
+                for j in 0..na {
+                    let ej = total_get_copy(parts.ws.logit_errs, j, 0.0);
+                    if let Some(p) = parts.ws.e_actor_b.get_mut(j) {
+                        *p = sanitize_f32(*p + ej).clamp(-16.0, 16.0);
+                    }
+                    let off = j.saturating_mul(fdim);
+                    if let (Some(ew), Some(fg)) =
+                        (parts.ws.e_actor_w.get_mut(off..off + fdim), parts.ws.feat_gated.get(..fdim))
+                    {
+                        for (p, &f_i) in ew.iter_mut().zip(fg.iter()) {
+                            *p = sanitize_f32(*p + ej * f_i).clamp(-16.0, 16.0);
+                        }
+                    }
+                }
+            }
+            if !parts.ws.e_reg_b.is_empty() {
+                let old_cb = total_get_copy(parts.ws.e_reg_b, 0, 0.0);
+                let _ = total_set(parts.ws.e_reg_b, 0, sanitize_f32(old_cb + 1.0).clamp(0.0, 16.0));
+                if let (Some(erw), Some(fg)) = (parts.ws.e_reg_w.get_mut(..fdim), parts.ws.feat_gated.get(..fdim)) {
+                    for (p, &f_i) in erw.iter_mut().zip(fg.iter()) {
+                        *p = sanitize_f32(*p + f_i).clamp(-16.0, 16.0);
+                    }
+                }
+            }
+            let reg_e = [0.35_f32];
+            head_backward_parts_ws_rl(&self.cfg, active, self.regime.banks_slice(), &mut parts, &reg_e);
+            backward_parts(&self.cfg, &mut parts);
+            add_instant_grads_to_elig_parts(&mut parts);
+        }
+
+        new_critic
+    }
+
+    /// Reads the most recent executed continuous action `a_exec` (`0` allocs).
+    #[inline]
+    pub fn last_continuous_action(&self, out_action: &mut [f32]) {
+        let p = carve_parts_ref(self.arena.as_slice(), &self.cfg, self.regime.active_idx());
+        copy_slice(p.ws.cont_act_exec, out_action);
+    }
+
     /// Observes step reward; applies terminal `TD(lambda)` update when `done == true`.
     pub fn observe_rl_reward(&mut self, reward: f32, _next_obs: &[f32], done: bool, train: bool) {
         let eff_train = train && !self.regime.is_probing();
@@ -2538,6 +2707,7 @@ impl<A: FloatArena, B: BankMetaStore> FaultInjectable for CayleyEngine<A, B> {
                 flip_at(parts.ws.fp_re, slot_idx);
                 flip_at(parts.ws.pt_h, slot_idx);
                 flip_at(parts.ws.pt_y, slot_idx);
+                flip_at(parts.ws.cont_ou_state, slot_idx);
             }
             SeuTarget::Weights { bank_idx } => {
                 let mut parts = carve_parts_mut(self.arena.as_mut_slice(), &self.cfg, bank_idx);
@@ -2588,7 +2758,7 @@ impl<A: FloatArena, B: BankMetaStore> FaultInjectable for CayleyEngine<A, B> {
 
         // Live workspace states, RTRL traces, instant grads & RL eligibility traces
         let mut ws = WorkspaceViewMut::carve(&mut cur, &cfg);
-        faults = faults.saturating_add(ws.scrub_seu());
+        faults = faults.saturating_add(ws.scrub_seu_for(cfg.head.kind.has_continuous_actor()));
 
         // Inline input & regime metadata (including `inv_sketch_norm`, `delta_scale`, `probe_score_sum`, `last_surp`, and Bartlett PH)
         faults = faults.saturating_add(self.input_meta.scrub_seu(&cfg.input));
@@ -3490,6 +3660,7 @@ fn refresh_heads_parts(
         let na = cfg.head.sanitized_classes();
         let k_reg = cfg.head.sanitized_reg_dim();
         let mut blended_cls = false;
+        let mut blended_cont = false;
         for b in 0..bb_n {
             let (allow_a, allow_r) = banks
                 .get(b)
@@ -3523,11 +3694,20 @@ fn refresh_heads_parts(
                 );
                 if allow_a && cfg.head.kind.has_classifier() {
                     blended_cls = true;
+                } else if allow_a && cfg.head.kind.has_continuous_actor() {
+                    blended_cont = true;
                 }
             }
         }
         if blended_cls {
             rational_probs_p4_masked_into(parts.ws.logits, mask, parts.ws.probs, parts.ws.psis);
+        } else if blended_cont {
+            for j in 0..na {
+                let z = total_get_copy(parts.ws.logits, j, 0.0);
+                let (mu, dmu_dz) = rational_sat_and_deriv(z, exact);
+                let _ = total_set(parts.ws.probs, j, mu);
+                let _ = total_set(parts.ws.psis, j, dmu_dz);
+            }
         }
     }
 }
@@ -3618,29 +3798,65 @@ fn apply_td_delta_parts<B: BankMetaStore>(
     let c_lr = sanitize_f32(cfg.head.critic_lr * 3.0 * w_act_rl * inv_nlms);
 
     if !parts.bank_active.actor_w.is_empty() && na > 0 {
-        let mut active_cnt = 0usize;
-        for c in 0..na {
-            if total_get_copy(parts.ws.psis, c, 0.0) > 0.0 {
-                active_cnt = active_cnt.saturating_add(1);
+        if cfg.head.kind.has_continuous_actor() {
+            let sig_lr = sanitize_f32(cfg.head.ro_lr * 0.4 * surp_mult * w_act_rl);
+            for j in 0..na {
+                let eb = total_get_copy(parts.ws.e_actor_b, j, 0.0);
+                if let Some(pb) = parts.bank_active.actor_b.get_mut(j) {
+                    nlms_step(pb, td_err * eb, 0.5 * ro_lr, 0.0, 4.0);
+                }
+                let off = j.saturating_mul(fdim);
+                if let (Some(aw), Some(ew)) = (
+                    parts.bank_active.actor_w.get_mut(off..off + fdim),
+                    parts.ws.e_actor_w.get(off..off + fdim),
+                ) {
+                    for (pw, &ew_i) in aw.iter_mut().zip(ew.iter()) {
+                        nlms_step(pw, td_err * ew_i, ro_lr, wd, 8.0);
+                    }
+                }
+                if let (Some(ps), Some(vs)) = (
+                    parts.bank_active.cont_log_sigma.get_mut(j),
+                    parts.opt_head.v_cont_log_sigma.get_mut(j),
+                ) {
+                    let (rp, drp_ds) = rational_pos_and_deriv(*ps);
+                    let raw_sig = sanitize_f32(0.5 * rp);
+                    let sig_j = total_clamp_f32(raw_sig, 0.05, 1.0);
+                    let dsig_ds = if raw_sig > 0.05 && raw_sig < 1.0 {
+                        sanitize_f32(0.5 * drp_ds)
+                    } else {
+                        0.0
+                    };
+                    let d_ent_ds = total_div_f32(dsig_ds, sig_j, 0.0);
+                    let esig = total_get_copy(parts.ws.e_cont_log_sigma, j, 0.0);
+                    let g_sig = sanitize_f32(td_err * esig + ent * d_ent_ds);
+                    rmsprop_step(ps, vs, g_sig, sig_lr, 0.002, 4.0, exact);
+                }
             }
-        }
-        let inv_na = total_div_f32(1.0, active_cnt.max(1) as f32, 0.5);
-        for c in 0..na {
-            let eb = total_get_copy(parts.ws.e_actor_b, c, 0.0);
-            let psi = total_get_copy(parts.ws.psis, c, 0.0);
-            let pr = total_get_copy(parts.ws.probs, c, 0.0);
-            let ent_b = ent * psi * (inv_na - pr);
-            if let Some(pb) = parts.bank_active.actor_b.get_mut(c) {
-                nlms_step(pb, td_err * eb + ent_b, 0.5 * ro_lr, 0.0, 4.0);
+        } else {
+            let mut active_cnt = 0usize;
+            for c in 0..na {
+                if total_get_copy(parts.ws.psis, c, 0.0) > 0.0 {
+                    active_cnt = active_cnt.saturating_add(1);
+                }
             }
-            let off = c.saturating_mul(fdim);
-            if let (Some(aw), Some(ew), Some(fg)) = (
-                parts.bank_active.actor_w.get_mut(off..off + fdim),
-                parts.ws.e_actor_w.get(off..off + fdim),
-                parts.ws.feat_gated.get(..fdim),
-            ) {
-                for ((pw, &ew_i), &f_i) in aw.iter_mut().zip(ew.iter()).zip(fg.iter()) {
-                    nlms_step(pw, td_err * ew_i + ent_b * f_i, ro_lr, wd, 8.0);
+            let inv_na = total_div_f32(1.0, active_cnt.max(1) as f32, 0.5);
+            for c in 0..na {
+                let eb = total_get_copy(parts.ws.e_actor_b, c, 0.0);
+                let psi = total_get_copy(parts.ws.psis, c, 0.0);
+                let pr = total_get_copy(parts.ws.probs, c, 0.0);
+                let ent_b = ent * psi * (inv_na - pr);
+                if let Some(pb) = parts.bank_active.actor_b.get_mut(c) {
+                    nlms_step(pb, td_err * eb + ent_b, 0.5 * ro_lr, 0.0, 4.0);
+                }
+                let off = c.saturating_mul(fdim);
+                if let (Some(aw), Some(ew), Some(fg)) = (
+                    parts.bank_active.actor_w.get_mut(off..off + fdim),
+                    parts.ws.e_actor_w.get(off..off + fdim),
+                    parts.ws.feat_gated.get(..fdim),
+                ) {
+                    for ((pw, &ew_i), &f_i) in aw.iter_mut().zip(ew.iter()).zip(fg.iter()) {
+                        nlms_step(pw, td_err * ew_i + ent_b * f_i, ro_lr, wd, 8.0);
+                    }
                 }
             }
         }
