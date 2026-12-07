@@ -1,0 +1,11 @@
+[package]
+name = "bmd_lab"
+version = "0.6.0"
+edition = "2024"
+authors = ["Adrian Aleksandrovich İşmuhanov", "Sofia Sidorenko"]
+license = "PolyForm-Noncommercial-1.0.0"
+description = "Emergent 3-agent communication lab (Blind Reader, Mute Navigator, Blind Executor) on MicroContinualCore v0.6.0"
+
+[dependencies]
+micro_continual_core = { path = "../.." }
+axiom_zero = { path = "../axiom_zero" }

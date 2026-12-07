@@ -10,7 +10,7 @@ homepage = "https://github.com/Worobushka/micro_continual_core"
 repository = "https://github.com/Worobushka/micro_continual_core"
 
 [workspace]
-members = [".", "crates/axiom_zero", "crates/mcc_ffi"]
+members = [".", "crates/axiom_zero", "crates/mcc_ffi", "crates/bmd_lab"]
 default-members = ["."]
 
 [features]

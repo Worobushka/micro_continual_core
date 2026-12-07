@@ -19,6 +19,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmd_lab"
+version = "0.6.0"
+dependencies = [
+ "axiom_zero",
+ "micro_continual_core",
+]
+
+[[package]]
 name = "mcc_ffi"
 version = "0.6.0"
 dependencies = [
