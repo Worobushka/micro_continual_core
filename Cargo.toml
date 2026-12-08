@@ -16,7 +16,7 @@ default-members = ["."]
 [features]
 default = ["std"]
 std = ["axiom_zero/std"]
-strict_deterministic = ["axiom_zero/strict_deterministic"]
+strict_deterministic = []
 
 [dependencies]
-axiom_zero = { path = "crates/axiom_zero", default-features = false }
+axiom_zero = { path = "crates/axiom_zero", default-features = false, features = ["strict_math_by_default"] }

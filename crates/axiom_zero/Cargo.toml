@@ -1,19 +1,25 @@
 [package]
 name = "axiom_zero"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-authors = ["Axiom-Zero Contributors"]
+rust-version = "1.85"
+authors = [
+    "Adrian Aleksandrovich İşmuhanov <adrian@sizf.dev>",
+    "Sofia Sidorenko <devcore@sizf.dev>",
+]
 description = "Compile-time totality validator and homeostatic runtime for zero-crash systems in Rust"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
-keywords = ["totality", "no-panic", "fault-tolerance", "homeostasis", "crdt"]
-categories = ["development-tools", "rust-patterns", "asynchronous"]
+keywords = ["totality", "no-panic", "fault-tolerance", "homeostasis", "no-std"]
+categories = ["development-tools", "no-std", "rust-patterns"]
+homepage = "https://sizf.dev"
 repository = "https://github.com/Worobushka/axiom-zero"
 
 [features]
 default = ["std"]
-std = []
-strict_deterministic = []
+alloc = []
+std = ["alloc"]
+strict_math_by_default = ["axiom_zero_macros/strict_math_by_default"]
 
 [dependencies]
-axiom_zero_macros = { path = "axiom_zero_macros", version = "0.1.0" }
+axiom_zero_macros = { path = "axiom_zero_macros", version = "0.2.0" }

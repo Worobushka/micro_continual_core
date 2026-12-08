@@ -1,14 +1,22 @@
 [package]
 name = "axiom_zero_macros"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-authors = ["Axiom-Zero Contributors"]
-description = "Procedural macro validator for the axiom_zero totality toolkit"
+rust-version = "1.85"
+authors = [
+    "Adrian Aleksandrovich İşmuhanov <adrian@sizf.dev>",
+    "Sofia Sidorenko <devcore@sizf.dev>",
+]
+description = "Compile-time totality validator procedural macro for the axiom_zero toolkit"
 license = "MIT OR Apache-2.0"
+homepage = "https://sizf.dev"
 repository = "https://github.com/Worobushka/axiom-zero"
 
 [lib]
 proc-macro = true
+
+[features]
+strict_math_by_default = []
 
 [dependencies]
 syn = { version = "3.0", features = ["full", "visit", "extra-traits"] }

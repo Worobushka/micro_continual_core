@@ -1,92 +1,51 @@
 # `axiom-zero`
 
 [![GitHub](https://img.shields.io/badge/github-Worobushka%2Faxiom--zero-blue.svg)](https://github.com/Worobushka/axiom-zero)
+[![Version](https://img.shields.io/badge/version-0.2.0-orange.svg)](#quickstart)
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](#license)
-[![Tests](https://img.shields.io/badge/tests-passing-brightgreen.svg)](#running-tests)
+[![no_std](https://img.shields.io/badge/no__std-compatible-brightgreen.svg)](#feature-flags)
 
 > **Compile-time totality validation and homeostatic runtime for zero-crash Rust systems.**
 
-`axiom-zero` is a high-assurance Rust toolkit designed for mission-critical software, autonomous agent loops, and distributed systems where process termination, thread panics, and unhandled empty states are unacceptable.
+`axiom-zero` is a Rust toolkit for high-assurance loops, embedded/WASM targets, and fault-tolerant pipelines where thread panics, out-of-bounds traps, and unhandled empty states are unacceptable.
 
-It enforces a strict architectural rule: **Constructive Totality (Non-Self-Negation)**. Any operation capable of collapsing a thread into non-existence (`panic!`, `.unwrap()`, `Option::None`, `unreachable!`) is statically intercepted at compile time and replaced with total presence containers and homeostatic state machines.
-
----
-
-## The Engineering Problem
-
-Production outages across modern backends, autonomous agents, and embedded devices overwhelmingly stem from three patterns:
-
-1. **The Vacuum Trap (`Option::None` / Null):** Representing missing records as an uninhabited empty state that cascades into downstream unwrap failures.
-2. **Crash-On-Error (`panic!`, `.unwrap()`, `.expect()`):** Terminating threads when inputs deviate from happy-path assumptions, triggering cascading failures (`CrashLoopBackOff` in orchestrators).
-3. **Partial Control Flows (`todo!`, `unimplemented!`, non-exhaustive paths):** Leaving execution gaps that pass compiler checks but fail catastrophically at runtime under edge cases.
+It pairs a **syntax-level procedural macro guard (`#[axiom_zero]`)** with a **`no_std`-compatible runtime of total containers and arithmetic primitives** (`Presence<T>`, `Attractor<S>`, `FixedAttractor<S, N>`, `total_div_*`, `total_clamp_*`, `total_copy_slice`, `total_swap`, and deterministic Newton-Raphson `sqrt`).
 
 ---
 
-## How `axiom-zero` Solves This
+## What's New in `v0.2.0`
 
-`axiom-zero` introduces two coordinated layers:
-
-| Layer | Mechanism | Engineering Guarantee |
-| :--- | :--- | :--- |
-| **Static Compiler Macro** (`#[axiom_zero]`) | AST-level validation pass (`[E001]`–`[E013]`) using `syn` | Statically prevents compilation of `panic!`, `assert!`/`debug_assert!`, `.unwrap*()`/`.expect*()` (methods & UFCS), `Option::None`, `todo!`, `unreachable!`, `exit`/`abort`, raw indexing `arr[i]`, raw `/` / `%`, formatting/collection macro bypasses, transcendental float methods & UFCS paths (`exp`/`ln`/`sin`/`cos`/`tanh`/`powf`/etc.), and `.sqrt()` / UFCS `sqrt` (`[E013]`). |
-| **Total Presence Container** (`Presence<T>`) | Replacement for `Option<T>` | Eliminates unhandled absence; queries resolve to either a live payload or an explicit boundary fallback token. |
-| **Non-Empty Attractor** (`Attractor<S>`) | Structurally non-empty limit cycle `(head, tail)` | Period `>= 1` guaranteed by construction (`NonZeroUsize`) with zero-panic phase indexing and $\tau = 1$ perturbation recovery. |
-| **Total Slice & Arithmetic Guards** (`total_get`, `total_div_*`, `sanitize_bounded_f32`) | Bounds-checked & zero-safe runtime primitives | Eliminates out-of-bounds panics, integer/float division-by-zero traps, `NaN`/`Inf`, and extreme amplitude spikes. |
+* **Parameterized Attribute Profiles:** Decoupled base totality (`#[axiom_zero]`) from specialized constraints (`strict_math`, `no_unsafe`, `strict_std`, `strict`, `allow_math`) and added crate-level opt-in `strict_math_by_default`.
+* **Spanned Diagnostics (`syn::Error`):** Compiler errors now highlight the exact violating expression/token and aggregate every violation in a single pass instead of attaching one blob to the top attribute.
+* **No False Positives on Domain Enums:** `[E007]` now catches bare `None` and `Option::None` (plus match patterns) without flagging custom `MyEnum::None` variants.
+* **Expanded Static Rules (`[E001]`–`[E015]`):** Added `[E014]` (`no_unsafe`: `unsafe` blocks/fns/impls, `*_unchecked`, `transmute`), `[E015]` (`.split_at()`, `.chunks()`, `.windows()`, `.borrow_mut()`, plus `.clamp()` / `.copy_from_slice()` / `.swap()` under `strict_std`), `.div()`/`.index()` method-form traps, `dbg!`/`matches!`/`assert_matches!`/`vec![v; len]` macro bodies.
+* **Pure `no_std` + `alloc` Split:** Added zero-allocation `FixedAttractor<S, const N: usize>`, moved `Attractor<S>` from `std` to `alloc`, and shipped `total_copy_slice`, `total_swap`, `total_split_at`, `total_clamp_f64`, `total_div_f32_eps`/`f64_eps`, `total_div_{u32,u64,i32,isize}`, and `inv_sqrt_newton_*` / `sqrt_newton_f32`.
 
 ---
 
 ## Quickstart
 
-Add `axiom_zero` to your `Cargo.toml`:
-
 ```toml
 [dependencies]
-axiom_zero = "0.1.0"
+axiom_zero = "0.2.0"
 ```
 
-### 1. Compile-Time Rejection of Destructive Primitives
+Minimum Supported Rust Version (MSRV): **Rust 1.85** (`edition = "2024"`).
 
-Annotate functions or modules with `#[axiom_zero]`. The compiler statically enforces totality:
+### 1. Attribute Profiles
 
-```rust
-use axiom_zero::axiom_zero;
-
-#[axiom_zero]
-fn vulnerable_handler(input: Option<i32>) {
-    // COMPILATION ERROR: [E007] Direct reference to `Option::None` attempts to instantiate void.
-    let fallback = None;
-
-    // COMPILATION ERROR: [E005] Method `.unwrap()` permits thread collapse on None/Err.
-    let value = input.unwrap();
-
-    // COMPILATION ERROR: [E001] `panic!` invokes state annihilation.
-    if value < 0 {
-        panic!("Invalid value received");
-    }
-}
-```
-
-#### Compiler Output:
-```text
-error: [E007] AxiomZero Violation: Direct reference to `Option::None` attempts to instantiate void (Ø). 
-       Use `Presence::boundary(default)` or define a concrete fallback token.
-
-       [E005] AxiomZero Violation: Method `.unwrap()` permits thread collapse on None/Err. 
-       Use Total Presence (`Presence<T>`) or handle boundary values via `.resolve()`.
-
-       [E001] AxiomZero Violation: `panic!` invokes state annihilation. 
-       Replace with orbital relaxation (`Attractor::absorb_perturbation`) or return a boundary-guarded `Presence<T>`.
-  --> src/main.rs:4:1
-   |
- 4 | fn vulnerable_handler(input: Option<i32>) {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-```
+| Attribute / Feature | Enforced Rules | Typical Use Case |
+| :--- | :--- | :--- |
+| `#[axiom_zero]` | `[E001]`–`[E011]` + core `[E015]` | General zero-panic application & service code |
+| `#[axiom_zero(strict_math)]` | Above + `[E012]` (transcendentals), `[E013]` (`sqrt`) | Deterministic Q-format / algebraic / bit-exact math |
+| `#[axiom_zero(no_unsafe)]` | Above + `[E014]` (`unsafe`, `*_unchecked`, `transmute`) | Untrusted logic & strict safe-Rust verification |
+| `#[axiom_zero(strict_std)]` | Above + `.clamp()`, `.copy_from_slice()`, `.swap()` | Catching subtle panic-on-mismatch `std` methods |
+| `#[axiom_zero(strict)]` | All rules `[E001]`–`[E015]` | Maximum static enforcement |
+| `#[axiom_zero(allow_math)]` | Opts out of `[E012]`/`[E013]` locally | Overrides crate feature `strict_math_by_default` |
 
 ---
 
 ### 2. Total Presence (`Presence<T>`)
-
-Instead of returning `Option<T>` (which admits unhandled absence), return `Presence<T>`:
 
 ```rust
 use axiom_zero::{axiom_zero, Presence};
@@ -97,151 +56,100 @@ pub struct UserSession {
     pub permissions: u8,
 }
 
-#[axiom_zero]
+#[axiom_zero(strict)]
 pub fn fetch_session(user_id: u64) -> Presence<UserSession> {
     if user_id == 42 {
-        Presence::new(UserSession {
-            user_id: 42,
-            permissions: 0xFF,
-        })
+        Presence::new(UserSession { user_id: 42, permissions: 0xFF })
     } else {
-        // Safe boundary token: guarantees a valid, non-null fallback state
-        Presence::boundary(UserSession {
-            user_id: 0,
-            permissions: 0x00,
-        })
+        Presence::boundary(UserSession { user_id: 0, permissions: 0x00 })
     }
-}
-
-fn main() {
-    let session = fetch_session(999);
-
-    // Resolve safely without unwrap or panic risk
-    let role = session.resolve(
-        |user| format!("Authenticated User #{}", user.user_id),
-        |_guest| "Guest/Boundary session active".to_string(),
-    );
-
-    println!("Status: {}", role);
 }
 ```
 
 ---
 
-### 3. Homeostatic Attractor Engine (`Attractor<S>`)
-
-For services, autonomous loops, or event pipelines, model state evolution as a closed orbital cycle:
+### 3. Homeostatic Attractors (`FixedAttractor` for `no_std`, `Attractor` for `alloc`)
 
 ```rust
-use axiom_zero::{axiom_zero, Attractor};
+use axiom_zero::FixedAttractor;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PipelinePhase {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
     Ingest,
     Verify,
     Commit,
-    Broadcast,
 }
 
-#[axiom_zero]
-fn main() {
-    let mut service = Attractor::new(
-        PipelinePhase::Ingest,
-        vec![
-            PipelinePhase::Verify,
-            PipelinePhase::Commit,
-            PipelinePhase::Broadcast,
-        ],
-    );
-
-    // Normal forward execution
-    let _ = service.step();
-    let _ = service.step();
-
-    // SIMULATED ANOMALOUS HARDWARE SPIKE / CORRUPTED INPUT
-    // Instead of panicking or restarting, the attractor absorbs perturbation in tau = 1:
-    let recovered_phase = service.absorb_perturbation(1);
-
-    println!("Recovered Phase: {:?}", recovered_phase);
-    // Pipeline remains on its invariant limit-cycle without dropping frames or crashing!
-}
+let mut orbit = FixedAttractor::new(Phase::Ingest, [Phase::Verify, Phase::Commit]);
+assert_eq!(*orbit.step(), Phase::Verify);
+assert_eq!(*orbit.absorb_perturbation(1), Phase::Commit);
 ```
 
 ---
 
-## Comparison: Standard Rust vs `axiom-zero`
+## Feature Flags
 
-| Aspect | Standard Idiomatic Rust | Rust with `axiom-zero` |
+| Feature | Default | Description |
 | :--- | :--- | :--- |
-| **Missing Data** | `Option::None` (risks unhandled cascades) | `Presence<T>` (enforces boundary tokens) |
-| **Error Handling** | `panic!`, `.unwrap()`, `assert!` | Compile-time rejection; homeostatic relaxation |
-| **Process Model** | `Crash-and-restart` (supervised pods) | `Homeostatic-orbital` (self-healing in $\tau = 1$) |
-| **Memory Policy** | Unconditional deallocation (`Drop`) | Resource assimilation (`Absorb`) |
-| **Service Downtime** | `CrashLoopBackOff` on unexpected edge cases | **0 downtime**: state space topologically closed |
+| `std` | Yes | Enables standard library support (`std` implies `alloc`) |
+| `alloc` | via `std` | Enables dynamic `Attractor<S>` backed by `alloc::vec::Vec` without `std` |
+| *none* (`default-features = false`) | No | Pure `#![no_std]` with `FixedAttractor<S, N>`, `Presence<T>`, total math & slice helpers |
+| `strict_math_by_default` | No | Makes bare `#[axiom_zero]` enforce `[E012]` and `[E013]` across a crate |
 
 ---
 
-## Zero-Overhead Performance Guarantees
+## Validation Error Codes (`[E001]`–`[E015]`)
 
-* **Zero Allocation:** `Presence<T>` uses standard struct alignment and compile-time inlining.
-* **Predictable Branching:** `Attractor<S>` is implemented as a contiguous vector with index modulo arithmetic ($\mathcal{O}(1)$ step, zero heap operations during execution).
-* **Compile-Time Only Overhead:** The static AST validator runs exclusively during `cargo check` and `cargo build`, leaving no runtime tracing footprint.
+Inside any `#[axiom_zero]` function, `impl`, or module (`#[test]` and `#[cfg(test)]` are exempted):
+
+| Code | Rejected Construct | Replacement in `axiom_zero` |
+| :--- | :--- | :--- |
+| `[E001]` | `panic!` | `Presence::boundary(...)` or `Attractor::absorb_perturbation` |
+| `[E002]`–`[E004]` | `todo!`, `unimplemented!`, `unreachable!` | Total match arms & boundary tokens |
+| `[E005]`–`[E006]` | `.unwrap*()`, `.expect*()` (method & UFCS) | `.resolve(...)`, `.unwrap_or(...)`, `Presence::from_option` / `from_result` |
+| `[E007]` | Bare `None` and `Option::None` (expr & patterns) | `Presence::boundary(default)` or `_ => ...` wildcard |
+| `[E008]` | `assert*!`, `debug_assert*!`, `assert_matches!` | `RelationalIdentity::measure` or `Presence<T>` |
+| `[E009]` | `exit`, `abort`, `panic_any`, `libc::exit`/`abort` | Explicit boundary state transition |
+| `[E010]` | `arr[i]`, `Index::index`, `.index()` / `.index_mut()` | `total_get`, `total_get_copy`, `total_set`, `mask_get`, `TotalSliceExt` |
+| `[E011]` | `/`, `/=`, `%`, `%=`, `Div::div`, `.div()`/`.rem()`, macro exprs (`vec!`, `dbg!`) | `total_div_*`, `total_rem_*`, `total_div_f32_eps`, `total_div_unit_shifted_*` |
+| `[E012]` *(opt-in)* | Transcendentals (`exp`, `ln`, `sin`, `cos`, `tanh`, `powf`, `cbrt`, `hypot`) | Bounded rational/algebraic operators |
+| `[E013]` *(opt-in)* | `.sqrt()` and UFCS `sqrt` | `inv_sqrt_newton_2step_f32`, `inv_sqrt_newton_f32`, `sqrt_newton_f32` |
+| `[E014]` *(opt-in)* | `unsafe` blocks/fns/impls, `*_unchecked`, `transmute` | Safe total wrappers |
+| `[E015]` | `.split_at*()`, `.swap_remove()`, `.chunks*()`, `.windows()`, `.borrow_mut()`, plus (`strict_std`) `.clamp()`, `.copy_from_slice()`, `.swap()` | `total_split_at`, `total_copy_slice`, `total_swap`, `total_clamp_f32`/`f64`, `.split_at_checked()`, `.try_borrow_mut()` |
 
 ---
 
-## Running Tests
+## Scope & Honest Limitations
 
-Run the unit, API (`tests/api_tests.rs`), and `20 compile_fail` macro-validation doctest suites:
+`#[axiom_zero]` operates on Rust **syntax tokens (AST)** at macro-expansion time:
+
+* **No whole-program type/call-graph analysis:** Calls to *unannotated* external functions or trait methods cannot be inspected by a proc-macro. Annotate your own boundaries with `#[axiom_zero]`.
+* **Debug integer arithmetic:** Standard `+`, `-`, `*`, `<<`, `>>` on integers are still subject to Rust debug overflow checks unless you use `.saturating_*` / `.wrapping_*` / `.checked_*`.
+* **Opaque custom macros:** Custom declarative/proc macros outside the inspected std set (`vec!`, `format*!`, `print*!`, `write*!`, `dbg!`, `matches!`, `assert_matches!`) are not expanded prior to visiting.
+* **Host OOM:** Using `alloc` (`Attractor<S>`) still assumes allocator availability; for strict zero-allocation targets, build with `default-features = false` and use `FixedAttractor<S, N>`.
+
+---
+
+## Running Tests & Examples
 
 ```bash
-cargo test --manifest-path crates/axiom_zero/Cargo.toml
+cargo test --manifest-path axiom_zero_macros/Cargo.toml
+cargo test
+cargo test --features strict_math_by_default
+cargo check --no-default-features
+cargo check --no-default-features --features alloc
+cargo run --example 05_strict_profiles_and_fixed_attractor
 ```
 
 ---
 
-## Validation Error Codes (`[E001]`–`[E013]`)
+## Authors & License
 
-Inside any `#[axiom_zero]` function, module, or `impl` block (`#[test]` and `#[cfg(test)]` are exempted):
+Created by **Adrian Aleksandrovich İşmuhanov** (`adrian@sizf.dev`) and **Sofia Sidorenko** (`devcore@sizf.dev`) — [sizf.dev](https://sizf.dev).
 
-| Code | Rejected Construct | Total Replacement |
-| :--- | :--- | :--- |
-| `[E001]` | `panic!` | Return `Presence::boundary(...)` or absorb via `Attractor` |
-| `[E002]`–`[E004]` | `todo!`, `unimplemented!`, `unreachable!` | Total match arms and complete transition logic |
-| `[E005]`–`[E006]` | `.unwrap*()`, `.expect*()` (and `Option::unwrap` / `Result::unwrap` UFCS paths) | `.resolve(...)`, `.unwrap_or(...)`, `Presence::from_option` |
-| `[E007]` | `None` / `Option::None` | `Presence::boundary(default)` or wildcard match fallback |
-| `[E008]` | `assert*!`, `debug_assert*!` | `RelationalIdentity::measure` or `Presence<T>` |
-| `[E009]` | `exit`, `abort`, `panic_any` | Bounded recovery / boundary tokens |
-| `[E010]` | Raw indexing `arr[i]` and `Index::index` | `total_get`, `total_get_copy`, `total_set`, `mask_get`, `TotalSliceExt` |
-| `[E011]` | Raw division `/` and modulo `%` (including `Div::div` and inside `vec!`/`format!` macros) | `total_div_usize`, `total_div_i64`, `total_div_i128`, `total_rem_nonzero`, `total_rem_i128`, `total_div_f32`, `total_div_unit_shifted_f32` |
-| `[E012]` | Transcendental float methods & UFCS calls (`exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log*`, `sin*`, `cos*`, `tan*`, `asin*`, `acos*`, `atan*`, `sinh`, `cosh`, `tanh`, `powf`) | Exact rational/algebraic operators (Cayley rotors, Kerr competition, rational softmax) |
-| `[E013]` | Floating-point `.sqrt()` and UFCS `f32::sqrt` / `f64::sqrt` (including inside macro-body tokens) | Bounded Newton-Raphson inverse-square-root (`inv_sqrt_newton_f32`, `sqrt_newton_f32`, `q8_24_inv_sqrt`) |
-
-## Finite Stabilization & Slice Access
-
-```rust
-use axiom_zero::{
-    axiom_zero, mask_get, sanitize_bounded_f32, total_div_unit_shifted_f32, total_get_copy,
-    Presence,
-};
-
-#[axiom_zero]
-fn process_reading(samples: &[f32], valid_mask: &[bool], idx: usize) -> Presence<f32> {
-    if !mask_get(valid_mask, idx) {
-        return Presence::boundary(0.0);
-    }
-    let raw = total_get_copy(samples, idx, 0.0);
-    let safe = sanitize_bounded_f32(raw, 100.0);
-    Presence::new(total_div_unit_shifted_f32(safe, safe * safe))
-}
-```
-
----
-
-## License
-
-Dual-licensed under either of:
+Dual-licensed under either:
 
 * Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-* MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+* MIT License ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
 
 at your option.
